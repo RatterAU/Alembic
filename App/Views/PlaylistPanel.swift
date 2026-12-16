@@ -18,99 +18,139 @@ struct PlaylistPanel: View {
 
     private var entries: [PlaylistEntry] { info.entries ?? [] }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 14) {
-                if let t = info.thumbnail, let u = URL(string: t) {
-                    AsyncImage(url: u) { $0.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.secondary.opacity(0.2) }
-                        .frame(width: 112, height: 63)
-                        .clipShape(.rect(cornerRadius: 10))
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(info.title ?? "Playlist").font(.headline).lineLimit(2)
-                    Text("\(entries.count) items" + (info.uploader.map { " · \($0)" } ?? ""))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
+        VStack(alignment: .leading, spacing: 20) {
+            header
 
             Picker("Download", selection: $mode) {
-                Text("Video").tag(DownloadMode.video)
-                Text("Audio only").tag(DownloadMode.audio)
+                Label("Video", systemImage: "film").tag(DownloadMode.video)
+                Label("Audio only", systemImage: "waveform").tag(DownloadMode.audio)
             }
             .pickerStyle(.segmented)
 
             if mode == .video {
-                OptionRow(title: "Quality") {
-                    Menu {
+                PanelSection("Video") {
+                    OptionRow(title: "Quality", icon: "dial.medium", value: "Up to \(maxHeight)p") {
                         Picker("Quality", selection: $maxHeight) {
                             ForEach([4320, 2160, 1440, 1080, 720, 480, 360], id: \.self) { Text("Up to \($0)p").tag($0) }
                         }
-                    } label: { MenuLabel("Up to \(maxHeight)p") }
-                }
-                OptionRow(title: "Video codec") {
-                    Menu {
+                    }
+                    ContainerPicker(container: $container)
+                    OptionRow(title: "Video codec", icon: "film", value: videoCodec.label) {
                         Picker("Video codec", selection: $videoCodec) {
                             ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
                         }
-                    } label: { MenuLabel(videoCodec.short) }
+                    }
                 }
-                ContainerPicker(container: $container)
             } else {
-                OptionRow(title: "Format") {
-                    Menu {
+                PanelSection("Audio") {
+                    OptionRow(title: "Format", icon: "music.note", value: audioFormat.label) {
                         Picker("Format", selection: $audioFormat) {
                             ForEach(AudioFormat.allCases) { Text($0.label).tag($0) }
                         }
-                    } label: { MenuLabel(audioFormat.label) }
-                }
-            }
-
-            HStack {
-                Text("\(selected.count) of \(entries.count) selected").font(.subheadline).foregroundStyle(.secondary)
-                Spacer()
-                Button(selected.count == entries.count ? "Select none" : "Select all") {
-                    selected = selected.count == entries.count ? [] : Set(entries.map(\.index))
-                }
-                .font(.subheadline.weight(.medium))
-            }
-
-            LazyVStack(spacing: 0) {
-                ForEach(entries, id: \.index) { entry in
-                    Button {
-                        if selected.contains(entry.index) { selected.remove(entry.index) } else { selected.insert(entry.index) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: selected.contains(entry.index) ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(selected.contains(entry.index) ? Color("AccentColor") : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.title ?? "Item \(entry.index)").font(.subheadline).lineLimit(2)
-                                if let d = entry.duration {
-                                    Text(d.durationText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 9)
-                        .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected.contains(entry.index) ? .isSelected : [])
-                    Divider()
                 }
             }
 
-            Button(action: queue) {
-                Label("Download \(selected.count) item\(selected.count == 1 ? "" : "s")", systemImage: "arrow.down")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                let selectionLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                selectionLayout {
+                    Text("\(selected.count) of \(entries.count) selected")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.textSecondary)
+                        .monospacedDigit()
+                    if !typeSize.isAccessibilitySize { Spacer() }
+                    Button(selected.count == entries.count ? "Select none" : "Select all") {
+                        selected = selected.count == entries.count ? [] : Set(entries.map(\.index))
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.accentText)
+                    .frame(minHeight: 44)
+                }
+                .padding(.horizontal, 16)
+
+                LazyVStack(spacing: 0) {
+                    ForEach(entries, id: \.index) { entry in
+                        entryRow(entry)
+                        if entry.index != entries.last?.index { Hairline(leading: 52) }
+                    }
+                }
+                .card(padding: 0)
             }
-            .buttonStyle(.glassProminent)
-            .disabled(selected.isEmpty || store.updating)
         }
-        .card()
+        .preference(key: DownloadBarKey.self, value: DownloadBarSpec(
+            summary: summary,
+            size: nil,
+            problem: nil,
+            note: nil,
+            footnote: nil,
+            title: "Download \(selected.count)",
+            disabled: selected.isEmpty || store.updating,
+            offersContainerFix: false,
+            action: queue
+        ))
         .onAppear { selected = Set(entries.map(\.index)) }
+    }
+
+    private var summary: String {
+        mode == .video ? "Up to \(maxHeight)p · \(videoCodec.short) · \(container.label)" : audioFormat.label
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            if let t = info.thumbnail, let u = URL(string: t), !typeSize.isAccessibilitySize {
+                AsyncImage(url: u) { $0.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.bgField }
+                    .frame(width: 120, height: 68)
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(info.title ?? "Playlist")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(3)
+                Text("\(entries.count) items" + (info.uploader.map { " · \($0)" } ?? ""))
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .card(padding: 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func entryRow(_ entry: PlaylistEntry) -> some View {
+        let on = selected.contains(entry.index)
+        return Button {
+            if on { selected.remove(entry.index) } else { selected.insert(entry.index) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(on ? Color.accentText : Color.textSecondary)
+                    .frame(minWidth: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.title ?? "Item \(entry.index)")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    if let d = entry.duration {
+                        Text(d.durationText).font(.caption).foregroundStyle(Color.textSecondary).monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .panelRow()
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func queue() {
@@ -126,18 +166,21 @@ struct PlaylistPanel: View {
                 "embed_metadata": embedMetadata,
             ]
             let summary: String
+            let short: String
             if mode == .video {
                 options["format"] = "bv*[height<=\(maxHeight)]+ba/b[height<=\(maxHeight)]/bv*+ba/b"
                 options["container"] = container.rawValue
                 if !sort.isEmpty { options["sort"] = sort }
                 summary = "Up to \(maxHeight)p · \(videoCodec.short) · \(container.label)"
+                short = "Up to \(maxHeight)p \(container.label)"
             } else {
                 options["format"] = "ba/b"
                 options["audio_format"] = audioFormat.rawValue
                 summary = audioFormat.label
+                short = audioFormat.rawValue.uppercased()
             }
             store.enqueue(url: url, title: entry.title ?? url, thumbnail: entry.thumbnail ?? info.thumbnail,
-                          summary: summary, options: options)
+                          summary: summary, shortSummary: short, options: options)
         }
         onQueued()
     }

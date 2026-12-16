@@ -33,9 +33,15 @@ struct RootView: View {
                 SettingsView()
             }
         }
-        .tint(Color("AccentColor"))
+        .tint(.accentText)
         .onChange(of: store.pendingLink) { _, link in
             if link != nil { tab = .download }
+        }
+        .onChange(of: store.requestedTab) { _, requested in
+            if let requested {
+                tab = requested
+                store.requestedTab = nil
+            }
         }
         #if DEBUG
         .onAppear {

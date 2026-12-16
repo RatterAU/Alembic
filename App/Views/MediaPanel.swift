@@ -94,7 +94,8 @@ struct MediaPanel: View {
         return total
     }
 
-    private var selectionSummary: String {
+    /// What will be downloaded, without the size: "1080p60 · AV1 + Opus · 2716 kbps · MP4".
+    private var formatSummary: String {
         var parts: [String] = []
         switch mode {
         case .video:
@@ -102,17 +103,36 @@ struct MediaPanel: View {
                 parts.append(v.resolutionLabel + (v.hdrLabel.map { " " + $0 } ?? ""))
                 parts.append(v.videoCodecLabel + (pickedAudio.map { " + " + $0.audioCodecLabel } ?? (v.hasAudio ? " + " + v.audioCodecLabel : "")))
                 let kbps = [v.bitrate, pickedAudio?.abr ?? pickedAudio?.tbr].compactMap { $0 }.reduce(0, +)
-                if kbps > 0 { parts.append("\(Int(kbps)) kbps") }
+                if kbps > 0 { parts.append("\(Int(kbps))\u{00A0}kbps") }
             }
             parts.append(container.label)
         case .audio:
-            if let a = pickedAudio {
-                parts.append(a.audioCodecLabel + (a.abr.map { " \(Int($0)) kbps" } ?? ""))
-            }
-            parts.append("→ " + audioFormat.label)
+            // "Opus 160 kbps → M4A (AAC)"
+            let source = pickedAudio.map { $0.audioCodecLabel + ($0.abr.map { " \(Int($0))\u{00A0}kbps" } ?? "") }
+            parts.append([source, "→ " + audioFormat.label].compactMap { $0 }.joined(separator: " "))
         }
-        if let size = estimatedSize { parts.append("≈ " + size.bytesText) }
+        if trim, trimProblem == nil { parts.append("Clip") }
         return parts.joined(separator: " · ")
+    }
+
+    /// "≈ 81.5 MB", with a no-break space so ≈ never sits alone on a line.
+    private var sizeText: String? {
+        estimatedSize.map { "≈\u{00A0}\($0.bytesText)" }
+    }
+
+    /// Kept with the job, shown in its details.
+    private var selectionSummary: String {
+        [formatSummary, sizeText].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// For the finished row: "858p MP4", "MP3".
+    private var shortSummary: String {
+        switch mode {
+        case .video:
+            return [pickedVideo?.resolutionLabel, container.label].compactMap { $0 }.joined(separator: " ")
+        case .audio:
+            return audioFormat.rawValue.uppercased()
+        }
     }
 
     /// The chosen streams can't go in the chosen container: downloading would fail.
@@ -136,6 +156,12 @@ struct MediaPanel: View {
         return nil
     }
 
+    private var coverArtProblem: String? {
+        if mode == .video, container == .webm { return "Not supported in WebM" }
+        if mode == .audio, audioFormat == .wav { return "Not supported in WAV" }
+        return nil
+    }
+
     private var trimProblem: String? {
         guard trim else { return nil }
         let start = trimStart.trimmingCharacters(in: .whitespaces)
@@ -150,8 +176,16 @@ struct MediaPanel: View {
 
     // MARK: view
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if DEBUG
+    // Simulator screenshots only: `-AlembicAdvanced` opens the advanced group.
+    @State private var showAdvanced = ProcessInfo.processInfo.arguments.contains("-AlembicAdvanced")
+    #else
+    @State private var showAdvanced = false
+    #endif
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 20) {
             header
             Picker("Download", selection: $mode) {
                 Label("Video", systemImage: "film").tag(DownloadMode.video)
@@ -161,7 +195,9 @@ struct MediaPanel: View {
 
             if formats.isEmpty {
                 Text("This site didn't list its formats, so yt-dlp will choose the best one.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .padding(.horizontal, 16)
             } else if mode == .video {
                 videoOptions
             } else {
@@ -169,43 +205,8 @@ struct MediaPanel: View {
             }
 
             extras
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text(selectionSummary)
-                    .font(.subheadline.weight(.medium))
-                    .monospacedDigit()
-                if let problem = containerProblem {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                        HStack {
-                            Button("Use MP4") { withAnimation { container = .mp4 } }
-                            Button("Use MKV") { withAnimation { container = .mkv } }
-                        }
-                        .buttonStyle(.glass)
-                        .font(.footnote)
-                    }
-                } else if let note = containerNote {
-                    Label(note, systemImage: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Button(action: queue) {
-                    Label("Download", systemImage: "arrow.down")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(info.is_live == true || containerProblem != nil || trimProblem != nil || store.updating)
-                if info.is_live == true {
-                    Text("This is a live stream. Live downloads aren't supported yet.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
         }
-        .card()
+        .preference(key: DownloadBarKey.self, value: barSpec)
         .sheet(isPresented: $showStreams) {
             StreamPicker(formats: formats, video: $manualVideo, audio: $manualAudio, mode: mode)
         }
@@ -222,150 +223,175 @@ struct MediaPanel: View {
         }
     }
 
+    private var barSpec: DownloadBarSpec {
+        DownloadBarSpec(
+            summary: formatSummary,
+            size: sizeText,
+            problem: containerProblem,
+            note: containerNote,
+            footnote: info.is_live == true ? "This is a live stream. Live downloads aren't supported yet." : nil,
+            title: "Download",
+            disabled: info.is_live == true || containerProblem != nil || trimProblem != nil || store.updating,
+            offersContainerFix: containerProblem != nil,
+            action: queue
+        )
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
             if let thumb = info.thumbnail, let thumbURL = URL(string: thumb) {
                 AsyncImage(url: thumbURL) { image in
                     image.resizable().aspectRatio(contentMode: .fill)
                 } placeholder: {
-                    Rectangle().fill(.quaternary)
+                    Color.bgField
                 }
-                .frame(maxWidth: .infinity)
+                .frame(width: typeSize.isAccessibilitySize ? nil : 120, height: typeSize.isAccessibilitySize ? nil : 68)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil)
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 16))
+                .clipShape(.rect(cornerRadius: 10, style: .continuous))
                 .overlay(alignment: .bottomTrailing) {
                     if let d = info.duration {
                         Text(d.durationText)
-                            .font(.caption.weight(.semibold)).monospacedDigit()
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(.black.opacity(0.65), in: .capsule)
+                            .font(.caption2.weight(.semibold)).monospacedDigit()
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.7), in: .capsule)
                             .foregroundStyle(.white)
-                            .padding(8)
+                            .padding(4)
                     }
                 }
+                .accessibilityHidden(true)
             }
-            Text(info.title ?? "Untitled")
-                .font(.title3.weight(.semibold))
-                .lineLimit(3)
-            HStack(spacing: 6) {
-                if let uploader = info.uploader { Text(uploader) }
-                if let site = info.siteName { Text("·"); Text(site) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(info.title ?? "Untitled")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(3)
+                Text([info.uploader, info.siteName].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .lineLimit(1)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+            Spacer(minLength: 0)
         }
+        .card(padding: 12)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(info.duration.map {
+            "Length " + Duration.seconds($0).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+        } ?? "")
+    }
+
+    private var advancedSummary: String {
+        manual ? "Exact streams" : "\(videoCodec.short) · \(audioCodec == .auto ? "Auto" : audioCodec.label)"
     }
 
     @ViewBuilder
     private var videoOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: $manual.animation(.smooth)) {
-                Text("Choose exact streams")
-            }
+        PanelSection("Video") {
             if manual {
-                Button { showStreams = true } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(manualVideo.map { "\($0.resolutionLabel) \($0.videoCodecLabel) · \($0.ext ?? "")" } ?? "No video")
-                            Text(manualAudio.map { "\($0.audioCodecLabel) \(Int($0.abr ?? 0)) kbps · \($0.ext ?? "")" } ?? "No separate audio")
-                                .foregroundStyle(.secondary)
-                        }
-                        .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .padding(12)
-                .background(.background.secondary, in: .rect(cornerRadius: 12))
+                streamsButton(
+                    manualVideo.map { "\($0.resolutionLabel) \($0.videoCodecLabel) · \($0.ext ?? "")" } ?? "No video",
+                    manualAudio.map { "\($0.audioCodecLabel) \(Int($0.abr ?? 0)) kbps · \($0.ext ?? "")" } ?? "No separate audio")
             } else {
-                OptionRow(title: "Quality") {
-                    Menu {
-                        Picker("Quality", selection: $maxHeight) {
-                            Text("Best available").tag(Int?.none)
-                            ForEach(FormatPicker.heights(formats), id: \.self) { h in
-                                Text(heightLabel(h)).tag(Int?.some(h))
-                            }
+                OptionRow(title: "Quality", icon: "dial.medium", value: maxHeight.map(heightLabel) ?? "Best available") {
+                    Picker("Quality", selection: $maxHeight) {
+                        Text("Best available").tag(Int?.none)
+                        ForEach(FormatPicker.heights(formats), id: \.self) { h in
+                            Text(heightLabel(h)).tag(Int?.some(h))
                         }
-                    } label: {
-                        MenuLabel(maxHeight.map(heightLabel) ?? "Best")
                     }
-                }
-                OptionRow(title: "Video codec") {
-                    Menu {
-                        Picker("Video codec", selection: $videoCodec) {
-                            ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
-                        }
-                    } label: { MenuLabel(videoCodec.short) }
-                }
-                OptionRow(title: "Audio codec") {
-                    Menu {
-                        Picker("Audio codec", selection: $audioCodec) {
-                            ForEach(AudioCodec.allCases) { Text($0.label).tag($0) }
-                        }
-                    } label: { MenuLabel(audioCodec == .auto ? "Auto" : audioCodec.label) }
                 }
             }
             ContainerPicker(container: $container)
+            DisclosureGroup(isExpanded: $showAdvanced) {
+                if !manual {
+                    OptionRow(title: "Video codec", icon: "film", value: videoCodec.label) {
+                        Picker("Video codec", selection: $videoCodec) {
+                            ForEach(VideoCodec.allCases) { Text($0.label).tag($0) }
+                        }
+                    }
+                    OptionRow(title: "Audio codec", icon: "waveform", value: audioCodec.label) {
+                        Picker("Audio codec", selection: $audioCodec) {
+                            ForEach(AudioCodec.allCases) { Text($0.label).tag($0) }
+                        }
+                    }
+                }
+                Toggle(isOn: $manual.animation(.smooth)) {
+                    RowLabel("Choose exact streams", icon: "slider.horizontal.3")
+                }
+            } label: {
+                RowLabel("Advanced streams & codecs", icon: "gearshape.2")
+            }
+            .disclosureGroupStyle(RowDisclosureStyle(summary: advancedSummary))
         }
+    }
+
+    private func streamsButton(_ line1: String, _ line2: String?) -> some View {
+        Button { showStreams = true } label: {
+            HStack(spacing: 12) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(Color.textSecondary)
+                        .frame(width: 24)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(line1).foregroundStyle(Color.textPrimary)
+                    if let line2 {
+                        Text(line2).font(.footnote).foregroundStyle(Color.textSecondary)
+                    }
+                }
+                .monospacedDigit()
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Choose the exact streams to download")
     }
 
     @ViewBuilder
     private var audioOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            OptionRow(title: "Format") {
-                Menu {
-                    Picker("Format", selection: $audioFormat) {
-                        ForEach(AudioFormat.allCases) { Text($0.label).tag($0) }
-                    }
-                } label: { MenuLabel(audioFormat.label) }
+        PanelSection("Audio") {
+            OptionRow(title: "Format", icon: "music.note", value: audioFormat.label) {
+                Picker("Format", selection: $audioFormat) {
+                    ForEach(AudioFormat.allCases) { Text($0.label).tag($0) }
+                }
             }
             if audioFormat == .mp3 {
-                OptionRow(title: "MP3 quality") {
-                    Menu {
-                        Picker("MP3 quality", selection: $mp3Quality) {
-                            Text("Best (VBR V0)").tag("0")
-                            Text("320 kbps").tag("320K")
-                            Text("192 kbps").tag("192K")
-                            Text("128 kbps").tag("128K")
-                        }
-                    } label: { MenuLabel(mp3Quality == "0" ? "Best (V0)" : mp3Quality.replacingOccurrences(of: "K", with: " kbps")) }
-                }
-            }
-            if audioFormat == .m4a, let a = pickedAudio, a.audioFamily != .aac {
-                Label("No AAC stream here, so the audio is converted to AAC.", systemImage: "info.circle")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if audioFormat == .opus, let a = pickedAudio, a.audioFamily == .opus {
-                Label("Saved exactly as YouTube sends it, with no re-encoding.", systemImage: "checkmark.seal")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Toggle("Choose exact stream", isOn: $manual.animation(.smooth))
-            if manual {
-                Button { showStreams = true } label: {
-                    HStack {
-                        Text(manualAudio.map { "\($0.audioCodecLabel) \(Int($0.abr ?? 0)) kbps · \($0.ext ?? "")" } ?? "Choose…")
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                OptionRow(title: "MP3 quality", icon: "dial.medium", value: mp3Quality == "0" ? "Best (VBR V0)" : mp3Quality.replacingOccurrences(of: "K", with: " kbps")) {
+                    Picker("MP3 quality", selection: $mp3Quality) {
+                        Text("Best (VBR V0)").tag("0")
+                        Text("320 kbps").tag("320K")
+                        Text("192 kbps").tag("192K")
+                        Text("128 kbps").tag("128K")
                     }
-                    .font(.subheadline)
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .padding(12)
-                .background(.background.secondary, in: .rect(cornerRadius: 12))
+            }
+            Toggle(isOn: $manual.animation(.smooth)) {
+                RowLabel("Choose exact stream", icon: "slider.horizontal.3")
+            }
+            if manual {
+                streamsButton(manualAudio.map { "\($0.audioCodecLabel) \(Int($0.abr ?? 0)) kbps · \($0.ext ?? "")" } ?? "Choose…", nil)
+            }
+        } footer: {
+            if audioFormat == .m4a, let a = pickedAudio, a.audioFamily != .aac {
+                Text("No AAC stream here, so the audio is converted to AAC.")
+            } else if audioFormat == .opus, let a = pickedAudio, a.audioFamily == .opus {
+                Text("Saved exactly as the site sends it, with no re-encoding.")
             }
         }
     }
 
     @ViewBuilder
     private var extras: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider()
+        PanelSection("Options") {
             Toggle(isOn: $trim.animation(.smooth)) {
-                Label("Only part of it", systemImage: "scissors")
+                RowLabel("Only part of it", icon: "scissors")
             }
             if trim {
                 HStack(spacing: 10) {
@@ -375,7 +401,7 @@ struct MediaPanel: View {
                 if let problem = trimProblem {
                     Label(problem, systemImage: "exclamationmark.circle")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.statusWarning)
                 }
                 if let chapters = info.chapters, !chapters.isEmpty {
                     Menu {
@@ -386,15 +412,37 @@ struct MediaPanel: View {
                             }
                         }
                     } label: {
-                        Label("Pick a chapter", systemImage: "list.bullet").font(.subheadline)
+                        HStack(spacing: 12) {
+                            if !typeSize.isAccessibilitySize {
+                                Image(systemName: "list.bullet")
+                                    .frame(width: 24)
+                            }
+                            Text("Pick a chapter")
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(Color.accentText)
+                        .contentShape(.rect)
                     }
                 }
-                Text("Only that part is downloaded. Cuts land on the nearest keyframe.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
-            Toggle(isOn: $embedThumbnail) { Label("Cover art", systemImage: "photo") }
-                .disabled(mode == .video && container == .webm || mode == .audio && audioFormat == .wav)
-            Toggle(isOn: $embedMetadata) { Label("Title, artist & chapters", systemImage: "tag") }
+            VStack(alignment: .leading, spacing: 2) {
+                // Shows off while the format can't hold art; the saved choice is kept.
+                Toggle(isOn: Binding(
+                    get: { coverArtProblem == nil && embedThumbnail },
+                    set: { if coverArtProblem == nil { embedThumbnail = $0 } }
+                )) {
+                    RowLabel("Cover art", icon: "photo")
+                }
+                .disabled(coverArtProblem != nil)
+                if let coverArtProblem {
+                    Text(coverArtProblem)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        // Under the title: icon column plus spacing (no icon at accessibility sizes).
+                        .padding(.leading, typeSize.isAccessibilitySize ? 0 : 36)
+                }
+            }
+            Toggle(isOn: $embedMetadata) { RowLabel("Title, artist & chapters", icon: "tag") }
             if mode == .video, !(info.subtitles ?? []).isEmpty || !(info.auto_subtitles ?? []).isEmpty {
                 OptionRow(title: "Subtitles", icon: "captions.bubble") {
                     Menu {
@@ -420,10 +468,15 @@ struct MediaPanel: View {
                     } label: {
                         MenuLabel(subtitleLang.map { languageName($0) + (subtitleAuto ? " (auto)" : "") } ?? "None")
                     }
+                    .accessibilityLabel("Subtitles")
                 }
             }
             if info.isYouTube {
-                Toggle(isOn: $sponsorBlock) { Label("Cut out sponsor segments", systemImage: "forward.end") }
+                Toggle(isOn: $sponsorBlock) { RowLabel("Cut out sponsor segments", icon: "forward.end") }
+            }
+        } footer: {
+            if trim {
+                Text("Only that part is downloaded. Cuts land on the nearest keyframe.")
             }
         }
     }
@@ -434,7 +487,7 @@ struct MediaPanel: View {
         var options: [String: Any] = [
             "mode": mode.rawValue,
             "format": formatSpec,
-            "embed_thumbnail": embedThumbnail && !(mode == .video && container == .webm) && !(mode == .audio && audioFormat == .wav),
+            "embed_thumbnail": embedThumbnail && coverArtProblem == nil,
             "embed_metadata": embedMetadata,
         ]
         if mode == .video {
@@ -454,7 +507,7 @@ struct MediaPanel: View {
         if sponsorBlock, info.isYouTube { options["sponsorblock"] = ["remove": ["sponsor", "selfpromo", "interaction"]] }
 
         store.enqueue(url: info.webpage_url ?? url, title: info.title ?? url, thumbnail: info.thumbnail,
-                      summary: selectionSummary, options: options)
+                      summary: selectionSummary, shortSummary: shortSummary, options: options)
         onQueued()
     }
 
@@ -487,15 +540,40 @@ func languageName(_ code: String) -> String {
     return code.contains("-") ? "\(name) (\(code))" : name
 }
 
+/// Title on the left, the control (a menu picker) on the right; stacked at
+/// accessibility sizes so each gets the full width.
 struct OptionRow<Content: View>: View {
     let title: String
     var icon: String? = nil
+    /// The chosen option, shown at accessibility sizes.
+    var value: String? = nil
     @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        HStack {
-            if let icon { Label(title, systemImage: icon) } else { Text(title) }
-            Spacer()
-            content
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            RowLabel(title, icon: icon)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if typeSize.isAccessibilitySize, let value {
+                // The native menu button clips a value that wraps, so draw the label ourselves.
+                Menu {
+                    content.pickerStyle(.inline).labelsHidden()
+                } label: {
+                    MenuLabel(value).multilineTextAlignment(.leading)
+                }
+                .monospacedDigit()
+                .accessibilityLabel(title)
+                .accessibilityValue(value)
+            } else {
+                content
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(.accentText)
+                    .monospacedDigit()
+            }
         }
     }
 }
@@ -508,7 +586,7 @@ struct MenuLabel: View {
             Text(text)
             Image(systemName: "chevron.up.chevron.down").font(.caption2)
         }
-        .foregroundStyle(Color("AccentColor"))
+        .foregroundStyle(Color.accentText)
     }
 }
 
@@ -518,12 +596,14 @@ struct TimeField: View {
     let placeholder: String
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(Color.textSecondary)
             TextField(placeholder, text: $text)
                 .keyboardType(.numbersAndPunctuation)
                 .monospacedDigit()
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(.background.secondary, in: .rect(cornerRadius: 10))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(Color.bgField, in: .rect(cornerRadius: 10, style: .continuous))
+                .accessibilityLabel(title)
         }
     }
 }
@@ -552,6 +632,7 @@ struct StreamPicker: View {
                     } footer: {
                         Text("Streams marked “+ audio” already contain sound.")
                     }
+                    .surfaceRows()
                 }
                 Section("Audio") {
                     if mode == .video {
@@ -562,7 +643,10 @@ struct StreamPicker: View {
                         StreamRow(format: f, selected: audio?.id == f.id) { audio = f }
                     }
                 }
+                .surfaceRows()
             }
+            .scrollContentBackground(.hidden)
+            .canvasBackground()
             .navigationTitle("Streams")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -575,6 +659,8 @@ struct StreamPicker: View {
     }
 }
 
+/// One stream, read like a media inspector: what it is and its tags on top,
+/// the technical line underneath, the size on the right.
 struct StreamRow: View {
     var format: MediaFormat? = nil
     var title: String? = nil
@@ -584,68 +670,116 @@ struct StreamRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title ?? primary).font(.body.weight(.medium))
-                    Text(detail ?? secondary).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "checkmark")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.accentText)
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(title ?? primary)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(Color.textPrimary)
+                        ForEach(tags, id: \.self) { tag in
+                            Text(tag)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.textSecondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.bgField, in: .rect(cornerRadius: 4))
+                        }
+                    }
+                    Text(detail ?? secondary)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        .monospacedDigit()
                 }
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark").foregroundStyle(Color("AccentColor")).fontWeight(.semibold)
+                Spacer(minLength: 8)
+                if let size = format?.size {
+                    Text(size.bytesText)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.textSecondary)
+                        .monospacedDigit()
                 }
             }
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// "858p · AV1" or "Opus · 160 kbps · English"
     private var primary: String {
         guard let f = format else { return "" }
-        if f.hasVideo {
-            return "\(f.resolutionLabel)\(f.isHDR ? " HDR" : "")  \(f.videoCodecLabel)\(f.hasAudio ? " + audio" : "")"
-        }
-        let lang = f.language.map { " · \(languageName($0))" } ?? ""
-        return "\(f.audioCodecLabel) \(Int(f.abr ?? f.tbr ?? 0)) kbps\(lang)"
+        if f.hasVideo { return "\(f.resolutionLabel) · \(f.videoCodecLabel)" }
+        var bits = [f.audioCodecLabel, "\(Int(f.abr ?? f.tbr ?? 0)) kbps"]
+        if let lang = f.language { bits.append(languageName(lang)) }
+        return bits.joined(separator: " · ")
     }
 
+    private var tags: [String] {
+        guard let f = format else { return [] }
+        var tags: [String] = []
+        if let hdr = f.hdrLabel { tags.append(hdr) }
+        if f.hasVideo, f.hasAudio { tags.append("+ audio") }
+        if f.isHLS { tags.append("HLS") }
+        return tags
+    }
+
+    /// "#399 · mp4 · 1520 kbps · 30 fps"
     private var secondary: String {
         guard let f = format else { return "" }
         var bits = ["#\(f.format_id)", f.ext ?? ""]
-        if let size = f.size { bits.append(size.bytesText) }
         if let br = f.bitrate, f.hasVideo { bits.append("\(Int(br)) kbps") }
         if let fps = f.fps, f.hasVideo { bits.append("\(Int(fps.rounded())) fps") }
-        if let hdr = f.hdrLabel { bits.append(hdr) }
         if let ch = f.audio_channels, !f.hasVideo, ch != 2 { bits.append("\(ch) ch") }
-        if let note = f.format_note, !note.isEmpty { bits.append(note) }
-        if f.isHLS { bits.append("HLS") }
+        if let note = f.format_note, !note.isEmpty, !Self.isResolutionNote(note, f) { bits.append(note) }
         return bits.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// yt-dlp's note is often just "1080p" or "1080p60" again: leave it out.
+    private static func isResolutionNote(_ note: String, _ f: MediaFormat) -> Bool {
+        note.range(of: #"^\d{3,4}p(\d{2})?( HDR)?$"#, options: .regularExpression) != nil || note == f.resolutionLabel
     }
 }
 
-/// MP4 / MKV / WebM / MOV. Segmented normally; a menu at large text sizes.
+/// MP4 / MKV / WebM / MOV. Segmented beside its title normally; a menu at large text sizes.
 struct ContainerPicker: View {
     @Binding var container: Container
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        if typeSize.isAccessibilitySize {
-            OptionRow(title: "Container") {
-                Menu {
-                    Picker("Container", selection: $container) {
-                        ForEach(Container.allCases) { Text($0.label).tag($0) }
-                    }
-                } label: { MenuLabel(container.label) }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Container")
+        if typeSize >= .xxLarge {
+            OptionRow(title: "Container", icon: "shippingbox", value: container.label) {
                 Picker("Container", selection: $container) {
                     ForEach(Container.allCases) { Text($0.label).tag($0) }
                 }
-                .pickerStyle(.segmented)
+            }
+        } else {
+            // Beside the title when it fits; underneath it when it doesn't, never truncated.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    RowLabel("Container", icon: "shippingbox")
+                    Spacer(minLength: 8)
+                    segmented.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    RowLabel("Container", icon: "shippingbox")
+                    segmented
+                }
             }
         }
+    }
+
+    private var segmented: some View {
+        Picker("Container", selection: $container) {
+            ForEach(Container.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 }
 
@@ -675,6 +809,7 @@ struct SubtitlePicker: View {
                             Button(languageName(code)) { onPick(code, false); dismiss() }
                         }
                     }
+                    .surfaceRows()
                 }
                 if !sorted(auto).isEmpty {
                     Section {
@@ -686,8 +821,11 @@ struct SubtitlePicker: View {
                     } footer: {
                         Text("Made by YouTube's speech recognition, then machine-translated.")
                     }
+                    .surfaceRows()
                 }
             }
+            .scrollContentBackground(.hidden)
+            .canvasBackground()
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Language")
             .navigationTitle("Subtitles")
             .navigationBarTitleDisplayMode(.inline)

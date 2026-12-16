@@ -32,6 +32,8 @@ final class Job: Identifiable {
     var title: String
     let thumbnail: String?
     let summary: String
+    /// "858p MP4": fits on the finished row without clipping.
+    let shortSummary: String?
     let options: [String: Any]
     var status: Status = .queued
     var progress: Double = 0
@@ -51,13 +53,23 @@ final class Job: Identifiable {
     var engineStarted = false
     let created = Date()
 
-    init(id: String? = nil, url: String, title: String, thumbnail: String?, summary: String, options: [String: Any]) {
+    init(id: String? = nil, url: String, title: String, thumbnail: String?, summary: String,
+         shortSummary: String? = nil, options: [String: Any]) {
         self.id = id ?? UUID().uuidString.prefix(8).lowercased()
         self.url = url
         self.title = title
         self.thumbnail = thumbnail
         self.summary = summary
+        self.shortSummary = shortSummary
         self.options = options
+    }
+
+    var isAudio: Bool { options["mode"] as? String == "audio" }
+
+    /// Size of the saved file, once there is one.
+    var savedSize: Int64? {
+        guard let file = files.first, let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+        return Int64(size)
     }
 
     var isActive: Bool { [.queued, .starting, .downloading, .processing].contains(status) }
@@ -77,6 +89,8 @@ final class Store {
     var versions: Versions?
     var jobs: [Job] = []
     var pendingLink: String?
+    /// Another screen asks RootView to switch tab (the empty Library's "Download a video").
+    var requestedTab: AppTab?
     var notice: String?
     var updateMessage: String?
     var availableUpdate: UpdateCheck?
@@ -164,7 +178,8 @@ final class Store {
             for item in list {
                 guard let url = item["url"] as? String, let options = item["options"] as? [String: Any] else { continue }
                 enqueue(url: url, title: item["title"] as? String ?? url, thumbnail: item["thumbnail"] as? String,
-                        summary: item["summary"] as? String ?? "test", options: options)
+                        summary: item["summary"] as? String ?? "test", shortSummary: item["short"] as? String,
+                        options: options)
             }
         }
     }
@@ -180,8 +195,10 @@ final class Store {
 
     // MARK: downloads
 
-    func enqueue(url: String, title: String, thumbnail: String?, summary: String, options: [String: Any]) {
-        let job = Job(url: url, title: title, thumbnail: thumbnail, summary: summary, options: options)
+    func enqueue(url: String, title: String, thumbnail: String?, summary: String, shortSummary: String? = nil,
+                 options: [String: Any]) {
+        let job = Job(url: url, title: title, thumbnail: thumbnail, summary: summary, shortSummary: shortSummary,
+                      options: options)
         jobs.insert(job, at: 0)
         askForNotificationsOnce()
         pump()
@@ -209,7 +226,7 @@ final class Store {
         var options = job.options
         options["fresh"] = true
         let copy = Job(id: job.id, url: job.url, title: job.title, thumbnail: job.thumbnail,
-                       summary: job.summary, options: options)
+                       summary: job.summary, shortSummary: job.shortSummary, options: options)
         if let i = jobs.firstIndex(where: { $0 === job }) { jobs[i] = copy } else { jobs.insert(copy, at: 0) }
         pump()
     }
@@ -326,6 +343,10 @@ final class Store {
 
     private func askForNotificationsOnce() {
         guard !askedForNotifications else { return }
+        #if DEBUG
+        // Simulator screenshots only: `-AlembicNoPrompt` keeps the permission alert out of the way.
+        if ProcessInfo.processInfo.arguments.contains("-AlembicNoPrompt") { return }
+        #endif
         askedForNotifications = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }

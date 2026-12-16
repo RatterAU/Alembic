@@ -69,7 +69,16 @@ struct LibraryView: View {
     @State private var converting: Set<URL> = []
     @State private var toast: String?
 
-    enum Filter: String, CaseIterable { case all = "All", video = "Video", audio = "Audio" }
+    enum Filter: String, CaseIterable {
+        case all = "All", video = "Video", audio = "Audio"
+        var icon: String {
+            switch self {
+            case .all: "square.stack"
+            case .video: "film"
+            case .audio: "waveform"
+            }
+        }
+    }
 
     private var shown: [LibraryItem] {
         library.items.filter { item in
@@ -88,6 +97,7 @@ struct LibraryView: View {
                         ForEach(activeJobs) { JobRow(job: $0) }
                             .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
                     }
+                    .surfaceRows()
                 }
                 if !shown.isEmpty {
                     Section {
@@ -105,7 +115,9 @@ struct LibraryView: View {
                         }
                     } footer: {
                         Text("\(library.items.count) \(library.items.count == 1 ? "file" : "files") · \(ByteCountFormatter.string(fromByteCount: library.totalSize, countStyle: .file)) · also in the Files app")
+                            .monospacedDigit()
                     }
+                    .surfaceRows()
                 }
             }
             .listStyle(.insetGrouped)
@@ -116,6 +128,14 @@ struct LibraryView: View {
                         Label("Nothing here yet", systemImage: "square.stack")
                     } description: {
                         Text("Finished downloads appear here, and in the Files app.")
+                    } actions: {
+                        Button { store.requestedTab = .download } label: {
+                            Label("Download a video", systemImage: "arrow.down")
+                                .font(.headline)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                        .tint(.accentFill)
                     }
                 } else if !library.items.isEmpty, shown.isEmpty, !search.isEmpty {
                     ContentUnavailableView.search(text: search)
@@ -125,13 +145,26 @@ struct LibraryView: View {
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Picker("Show", selection: $filter) {
-                        ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
+                    Menu {
+                        Picker("Show", selection: $filter) {
+                            ForEach(Filter.allCases, id: \.self) { f in
+                                Label(f.rawValue, systemImage: f.icon).tag(f)
+                            }
+                        }
+                    } label: {
+                        // Title and icon both: toolbars otherwise show only the icon.
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                            Text(filter.rawValue)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 4)
                     }
-                    .pickerStyle(.menu)
+                    .accessibilityLabel("Show")
+                    .accessibilityValue(filter.rawValue)
                 }
             }
-            .background(Backdrop())
+            .canvasBackground()
             .overlay(alignment: .bottom) {
                 if let toast {
                     Text(toast)
@@ -154,7 +187,21 @@ struct LibraryView: View {
         }
         .task { await library.reload() }
         .onChange(of: store.libraryRevision) { _, _ in Task { await library.reload() } }
-        .fullScreenCover(item: $playing) { PlayerScreen(item: $0) }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(item: item, canConvert: store.engineState == .ready && !converting.contains(item.url)) {
+                await convertToMP4(item)
+            }
+        }
+        #if DEBUG
+        .onChange(of: library.items) { _, items in
+            // Simulator screenshots only: `-AlembicPlay <file name>` opens that file.
+            let args = ProcessInfo.processInfo.arguments
+            guard !Self.debugPlayed, let i = args.firstIndex(of: "-AlembicPlay"), i + 1 < args.count,
+                  let item = items.first(where: { $0.url.lastPathComponent == args[i + 1] }) else { return }
+            Self.debugPlayed = true
+            playing = item
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -187,7 +234,12 @@ struct LibraryView: View {
         }
     }
 
-    private func convertToMP4(_ item: LibraryItem) async {
+    #if DEBUG
+    @MainActor private static var debugPlayed = false
+    #endif
+
+    @discardableResult
+    private func convertToMP4(_ item: LibraryItem) async -> Bool {
         converting.insert(item.url)
         defer { converting.remove(item.url) }
         struct Result: Decodable { let path: String }
@@ -196,8 +248,10 @@ struct LibraryView: View {
             LibraryMeta.shared.rename(item.url, to: URL(fileURLWithPath: r.path))
             show("Saved an MP4 copy")
             await library.reload()
+            return true
         } catch {
             show(error.localizedDescription)
+            return false
         }
     }
 
@@ -219,38 +273,41 @@ struct LibraryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            // One frame for video and audio alike, so every title starts on the same line.
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(.quaternary)
+                Color.bgField
                 if let image {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
                 } else {
-                    Image(systemName: item.isAudio ? "music.note" : "film").foregroundStyle(.secondary)
+                    Image(systemName: item.isAudio ? "waveform" : "film").foregroundStyle(Color.textSecondary)
                 }
             }
-            .frame(width: item.isAudio ? 52 : 84, height: 52)
-            .clipShape(.rect(cornerRadius: 10))
-            .frame(width: 84, alignment: .leading)
+            .frame(width: 80, height: 48)
+            .clipShape(.rect(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.textPrimary)
+                    .lineLimit(2)
                 HStack(spacing: 6) {
                     Text(item.ext.uppercased())
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(.quaternary, in: .rect(cornerRadius: 4))
+                        .background(Color.bgField, in: .rect(cornerRadius: 4))
                     if converting {
                         ProgressView().controlSize(.mini)
                         Text("Converting…")
                     } else {
                         Text([duration?.durationText, ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file),
-                              item.date.formatted(.relative(presentation: .named))]
+                              item.date.compactAge]
                             .compactMap { $0 }.joined(separator: " · "))
                             .lineLimit(1)
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.textSecondary)
                 .monospacedDigit()
             }
             Spacer(minLength: 0)
@@ -271,7 +328,11 @@ struct LibraryRow: View {
 /// Full-screen player using Apple's own controls (AirPlay, Picture in Picture, scrubbing).
 struct PlayerScreen: View {
     let item: LibraryItem
+    var canConvert = false
+    /// Makes an MP4 copy; true when it worked.
+    var convert: (() async -> Bool)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var converting = false
     @State private var player: AVPlayer?
     @State private var playable = true
 
@@ -292,14 +353,42 @@ struct PlayerScreen: View {
                     .ignoresSafeArea(edges: .bottom)
                 } else if !playable {
                     ContentUnavailableView {
-                        Label("Apple's player can't open \(item.ext.uppercased())", systemImage: "play.slash")
+                        Label("Can't play \(item.ext.uppercased()) here", systemImage: "play.slash")
                     } description: {
                         Text(item.canConvertToMP4
-                             ? "Convert it to MP4 from the Library (touch and hold it), or open it in VLC or Infuse."
-                             : "Open it in VLC or Infuse instead.")
+                             ? "Apple's player doesn't open \(item.ext.uppercased()) files. Convert it to MP4 with no quality loss, or open it in VLC or Infuse."
+                             : "This file uses a codec (such as AV1 or Opus) that Apple's player doesn't decode on this device. Open it in VLC or Infuse instead.")
                     } actions: {
-                        ShareLink(item: item.url) { Label("Open in…", systemImage: "square.and.arrow.up") }
-                            .buttonStyle(.glassProminent)
+                        VStack(spacing: 12) {
+                            if item.canConvertToMP4, let convert {
+                                Button {
+                                    converting = true
+                                    Task {
+                                        let ok = await convert()
+                                        converting = false
+                                        if ok { dismiss() }
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if converting { ProgressView().tint(.white) }
+                                        Text(converting ? "Converting…" : "Convert to MP4")
+                                    }
+                                    .font(.headline)
+                                    .frame(minWidth: 200)
+                                }
+                                .buttonStyle(.glassProminent)
+                                .controlSize(.large)
+                                .tint(.accentFill)
+                                .disabled(converting || !canConvert)
+                            }
+                            ShareLink(item: item.url) {
+                                Label("Open in…", systemImage: "square.and.arrow.up")
+                                    .frame(minWidth: 200)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .tint(.white)
+                        }
                     }
                     .foregroundStyle(.white)
                 }
@@ -312,6 +401,8 @@ struct PlayerScreen: View {
                 ToolbarItem(placement: .primaryAction) { ShareLink(item: item.url) }
             }
         }
+        // Black stage in either appearance, so the controls are always the dark ones.
+        .preferredColorScheme(.dark)
         .task {
             let asset = AVURLAsset(url: item.url)
             playable = (try? await asset.load(.isPlayable)) ?? false

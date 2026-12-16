@@ -21,7 +21,7 @@ Copy a link, paste it, tap Download. The real yt-dlp and FFmpeg do the work on t
 
 ### [Get it for iPhone](#install-it)
 
-<sub>Free, no App Store, no sign-up. iOS 26 or newer. Latest: [version 1.0](../../releases/latest).</sub>
+<sub>Free, no App Store, no sign-up. iOS 26 or newer. Latest: [version 1.1](../../releases/latest).</sub>
 
 <sub>**Already use LiveContainer, SideStore or AltStore?** Add [my app source](https://ratterau.github.io/apps/) once and install and update Alembic with one tap.</sub>
 

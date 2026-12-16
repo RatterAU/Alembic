@@ -22,19 +22,21 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Alembic").font(.title3.weight(.semibold))
                             Text("yt-dlp \(store.versions?.ytdlp ?? "…")")
-                                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                .font(.subheadline).foregroundStyle(Color.textSecondary).monospacedDigit()
                         }
                     }
                     .padding(.vertical, 4)
                 }
+                .surfaceRows()
 
                 Section {
                     LabeledContent("Version", value: store.versions?.ytdlp ?? "…")
+                        .monospacedDigit()
                     LabeledContent("Using", value: store.versions?.ytdlp_source == "updated" ? "Downloaded update" : "Built into the app")
                     if store.versions?.youtube_solver == false {
                         Label("YouTube's challenge solver didn't load with this yt-dlp, so some YouTube videos may fail. Go back to the built-in version below.",
                               systemImage: "exclamationmark.triangle")
-                            .font(.footnote).foregroundStyle(.orange)
+                            .font(.footnote).foregroundStyle(Color.statusWarning)
                     }
                     Picker("Release channel", selection: $channel) {
                         Text("Stable").tag("stable")
@@ -48,7 +50,7 @@ struct SettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Install yt-dlp \(update.latest)")
-                                    Text("You have \(update.current)").font(.caption).foregroundStyle(.secondary)
+                                    Text("You have \(update.current)").font(.caption).foregroundStyle(Color.textSecondary)
                                 }
                                 if store.updating { Spacer(); ProgressView() }
                             }
@@ -69,7 +71,7 @@ struct SettingsView: View {
                         .disabled(store.updating || !ready)
                     }
                     if let message = store.updateMessage {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        Text(message).font(.footnote).foregroundStyle(Color.textSecondary)
                     }
                     if store.versions?.ytdlp_source == "updated" {
                         Button("Go back to the built-in version (\(store.versions?.ytdlp_bundled ?? ""))", role: .destructive) {
@@ -80,16 +82,27 @@ struct SettingsView: View {
                 } header: {
                     Text("yt-dlp")
                 } footer: {
-                    Text("Sites change often, and yt-dlp keeps up. Updates come only from yt-dlp's official GitHub releases, are installed only if they carry yt-dlp's release signature, and are tested before use: if one doesn't work, the previous version stays. Nightly gets fixes first.")
+                    Text("Updates come only from yt-dlp's official GitHub releases. Each must carry yt-dlp's release signature and pass a test before use; if one fails, the previous version stays. Nightly gets site fixes first.")
                 }
+                .surfaceRows()
 
                 Section {
-                    Stepper("At once: \(maxParallel)", value: $maxParallel, in: 1...5)
+                    Stepper(value: $maxParallel, in: 1...5) {
+                        HStack {
+                            Text("Concurrent downloads")
+                            Spacer()
+                            Text("\(maxParallel)")
+                                .monospacedDigit()
+                                .foregroundStyle(Color.textSecondary)
+                        }
+                    }
+                    .accessibilityValue("\(maxParallel)")
                 } header: {
                     Text("Downloads")
                 } footer: {
-                    Text("Files are saved in the Files app: On My iPhone → Alembic. In LiveContainer, look in LiveContainer's folder under Data → Application. Keep Alembic open while big downloads run: iOS pauses apps in the background after a short while, and Alembic tells you when that happens.")
+                    Text("Saved to Files → On My iPhone → Alembic (in LiveContainer: its folder, under Data → Application). Keep Alembic open during big downloads: iOS pauses apps in the background, and Alembic tells you when it does.")
                 }
+                .surfaceRows()
 
                 Section {
                     Button(cacheCleared ? "Cleared" : "Clear temporary files") {
@@ -104,6 +117,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Removes leftover partial downloads and yt-dlp's cache. Your downloads aren't touched.")
                 }
+                .surfaceRows()
 
                 Section("About") {
                     LabeledContent("App", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
@@ -117,14 +131,17 @@ struct SettingsView: View {
                         Label("Report a problem", systemImage: "exclamationmark.bubble")
                     }
                 }
+                .monospacedDigit()
+                .surfaceRows()
 
                 Section {
                     Text("No accounts, no ads, no analytics. Alembic only connects to the sites you download from, to GitHub to update yt-dlp, and, when you turn on sponsor cutting, to the SponsorBlock service.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
+                .surfaceRows()
             }
             .scrollContentBackground(.hidden)
-            .background(Backdrop())
+            .canvasBackground()
             .navigationTitle("Settings")
             .task(id: ready) { await store.loadFFmpegVersion() }
         }
@@ -159,14 +176,17 @@ struct AcknowledgementsView: View {
                     Link(destination: URL(string: part.url)!) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(part.name).foregroundStyle(.primary)
-                            Text(part.licence).font(.caption).foregroundStyle(.secondary)
+                            Text(part.licence).font(.caption).foregroundStyle(Color.textSecondary)
                         }
                     }
                 }
             } footer: {
                 Text("Alembic is built on these open-source projects. FFmpeg is included as separate, replaceable libraries; its source and the build script are in Alembic's repository.")
             }
+            .surfaceRows()
         }
+        .scrollContentBackground(.hidden)
+        .canvasBackground()
         .navigationTitle("Acknowledgements")
         .navigationBarTitleDisplayMode(.inline)
     }
