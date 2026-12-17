@@ -54,11 +54,11 @@ Under the hood it's [yt-dlp](https://github.com/yt-dlp/yt-dlp), the open-source 
 
 <div align="center">
 
-<img src="docs/screenshots/media.png" width="260" alt="Spring, a Blender open movie, looked up in Alembic: thumbnail, length and channel, Video or Audio only, quality and container, and a Download bar showing 858p, AV1 and Opus, MP4, about 81.5 MB">
+<img src="docs/screenshots/media-1.1.png" width="260" alt="Spring, a Blender open movie, looked up in Alembic: thumbnail, length and channel, Video or Audio only, quality and container, and a Download bar showing 858p, AV1 and Opus, MP4, about 81.5 MB">
 &nbsp;
-<img src="docs/screenshots/downloads.png" width="260" alt="Four downloads at once: Big Buck Bunny in 4K at 63 percent, Sintel at 47 percent, Tears of Steel at 30 percent, each with speed and time left, and Spring saved as an MP3 of 11.9 MB">
+<img src="docs/screenshots/downloads-1.1.png" width="260" alt="Four downloads at once: Big Buck Bunny in 4K at 63 percent, Sintel at 47 percent, Tears of Steel at 30 percent, each with speed and time left, and Spring saved as an MP3 of 11.9 MB">
 &nbsp;
-<img src="docs/screenshots/library.png" width="260" alt="The library: Tears of Steel as MKV, Sintel and Spring as MP4, and Big Buck Bunny as M4A, each with a thumbnail, length, size and when it was saved">
+<img src="docs/screenshots/library-1.1.png" width="260" alt="The library: Tears of Steel as MKV, Sintel and Spring as MP4, and Big Buck Bunny as M4A, each with a thumbnail, length, size and when it was saved">
 
 <sub><b>Paste it</b> · <b>Pick it</b> · <b>Keep it</b></sub>
 
@@ -90,11 +90,11 @@ Under the hood it's [yt-dlp](https://github.com/yt-dlp/yt-dlp), the open-source 
 
 <div align="center">
 <br>
-<img src="docs/screenshots/options-dark.png" width="260" alt="Download options in Dark: container, video and audio codec, choose exact streams, only part of it, cover art, title, artist and chapters, subtitles and cutting out sponsor segments">
+<img src="docs/screenshots/options-dark-1.1.png" width="260" alt="Download options in Dark: container, video and audio codec, choose exact streams, only part of it, cover art, title, artist and chapters, subtitles and cutting out sponsor segments">
 &nbsp;
-<img src="docs/screenshots/library-dark.png" width="260" alt="The library in Dark: Tears of Steel, Sintel, Spring and Big Buck Bunny, 4 files, 373.2 MB, also in the Files app">
+<img src="docs/screenshots/library-dark-1.1.png" width="260" alt="The library in Dark: Tears of Steel, Sintel, Spring and Big Buck Bunny, 4 files, 373.2 MB, also in the Files app">
 &nbsp;
-<img src="docs/screenshots/settings-dark.png" width="260" alt="Settings in Dark: yt-dlp version 2026.12.12, release channel, automatic updates, check for update and go back to the built-in version">
+<img src="docs/screenshots/settings-dark-1.1.png" width="260" alt="Settings in Dark: yt-dlp version 2026.12.12, release channel, automatic updates, check for update and go back to the built-in version">
 
 <sub>Light or Dark, it follows your iPhone. Real screenshots, with Blender Foundation open movies.</sub>
 </div>
