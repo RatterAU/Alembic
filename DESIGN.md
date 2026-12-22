@@ -59,11 +59,13 @@ Status colours are for real status only, never decoration:
 ## Actions
 
 - Each state has one prominent (`.glassProminent`, `accentFill`) action:
-  - empty link field: **Paste**;
-  - link typed: **Look up**;
+  - empty link field: **Paste**, inside the field;
+  - link typed: **Look up**, under it;
   - link looked up: **Download**, in the bottom bar.
 - Everything else is quiet: bordered, plain or icon-only.
-- **Look up again** is a compact trailing capsule: `bgField` fill, 1 px `hairline` border, `accentText` label. Same in Light and Dark.
+- Once a link is looked up, the field shrinks to one row with a clear button. The picture leads the page, not the link.
+- Quality is a row of tiles (`QualityTiles`), each with its download size, so choosing is a comparison. The picked tile has an accent outline, never a filled one: that's for Download. At accessibility text sizes it's a menu.
+- Row buttons in the downloads list are grey; only Retry and Resume use the accent. Tapping a finished download plays it. Its details and log are in the context menu.
 - The Download bar (`DownloadBar`) is pinned with `safeAreaBar`, so it's always reachable. Behind it, `.bottomBarFade()` runs clear → `bgCanvas` over 24 pt and the system scroll edge effect is hidden, so there's no rectangular backing or hard edge. At accessibility text sizes it sits inline under the media or playlist panel and scrolls with the page, because pinned it would cover most of the screen. It shows:
   - the format summary (`.caption`, secondary);
   - the size (`.headline`, `≈\u{00A0}…`, so `≈` never sits alone on a line);
@@ -72,9 +74,10 @@ Status colours are for real status only, never decoration:
 ## Type and numbers
 
 - System text styles only, so Dynamic Type works everywhere.
+- Qualities use their standard names (1080p, 720p), never a stream's raw height. A 1920x804 film and a 1080x1920 Short are both 1080p (`_quality` in `api.py`). Raw pixels appear only in the exact stream list.
 - `.monospacedDigit()` on every number: sizes, durations, bitrates, progress and counts.
 - Units are joined with a non-breaking space (`9232\u{00A0}kbps`).
-- Compact metadata such as `858p MP4 · 81.5 MB` or `0:19 · 348 KB · 2 mins ago` must fit on one line: use `Date.compactAge`, and short summaries (`Job.shortSummary`).
+- Compact metadata such as `1080p MP4 · 81.5 MB` or `0:19 · 348 KB · 2 mins ago` must fit on one line: use `Date.compactAge`, and short summaries (`Job.shortSummary`).
 
 ## Copy and icons
 
@@ -105,9 +108,10 @@ To regenerate the PNGs, render the SVG at 1024 px (`qlmanage -t -s 1024 -o <dir>
 | `-AlembicTab download\|library\|settings` | Opens on that tab |
 | `-AlembicTestLink <url>` | Looks up the link at launch |
 | `-AlembicTestJobs <json>` | Queues sample jobs |
-| `-AlembicAdvanced` | Opens "Advanced streams & codecs" |
+| `-AlembicAdvanced` | Opens "Codecs and streams" |
 | `-AlembicScrollBottom` | Scrolls the Download page to the end once a link loads |
 | `-AlembicScrollY <points>` | Scrolls it part of the way down instead |
+| `-AlembicResumeAll` | Resumes downloads interrupted last time |
 | `-AlembicPlay <file name>` | Opens that Library file in the player |
 | `-AlembicNoPrompt` | Skips the notification permission prompt |
 

@@ -17,7 +17,10 @@ struct MediaPanel: View {
     @AppStorage("embedMetadata") private var embedMetadata = true
     @AppStorage("sponsorBlock") private var sponsorBlock = false
 
-    @State private var maxHeight: Int? = nil
+    /// The quality picked for this video; nil is the best on offer.
+    @State private var maxQuality: Int? = nil
+    /// The last quality picked by hand, 0 being the best, for the next video.
+    @AppStorage("preferredQuality") private var preferredQuality = 0
     @State private var manual = false
     @State private var manualVideo: MediaFormat?
     @State private var manualAudio: MediaFormat?
@@ -35,9 +38,13 @@ struct MediaPanel: View {
 
     private var pickedVideo: MediaFormat? {
         if manual { return manualVideo }
+        return video(upTo: maxQuality)
+    }
+
+    private func video(upTo quality: Int?) -> MediaFormat? {
         // With "Auto", pick codecs the chosen container can hold.
         let codec = videoCodec == .auto && container == .mov ? .h264 : videoCodec
-        return FormatPicker.bestVideo(formats, maxHeight: maxHeight, codec: codec)
+        return FormatPicker.bestVideo(formats, maxQuality: quality, codec: codec)
     }
 
     private var videoModeAudioCodec: AudioCodec {
@@ -82,7 +89,10 @@ struct MediaPanel: View {
     }
 
     private var estimatedSize: Double? {
-        let parts = mode == .audio ? [pickedAudio] : [pickedVideo, pickedAudio]
+        estimate(mode == .audio ? [pickedAudio] : [pickedVideo, pickedAudio])
+    }
+
+    private func estimate(_ parts: [MediaFormat?]) -> Double? {
         let sizes = parts.compactMap { $0 }.map(\.size)
         guard !sizes.isEmpty, sizes.allSatisfy({ $0 != nil }) else { return nil }
         var total = sizes.compactMap { $0 }.reduce(0, +)
@@ -94,16 +104,14 @@ struct MediaPanel: View {
         return total
     }
 
-    /// What will be downloaded, without the size: "1080p60 · AV1 + Opus · 2716 kbps · MP4".
+    /// What will be downloaded, without the size: "1080p60 · AV1 + Opus · MP4".
     private var formatSummary: String {
         var parts: [String] = []
         switch mode {
         case .video:
             if let v = pickedVideo {
-                parts.append(v.resolutionLabel + (v.hdrLabel.map { " " + $0 } ?? ""))
+                parts.append(v.qualityName + (v.hdrLabel.map { " " + $0 } ?? ""))
                 parts.append(v.videoCodecLabel + (pickedAudio.map { " + " + $0.audioCodecLabel } ?? (v.hasAudio ? " + " + v.audioCodecLabel : "")))
-                let kbps = [v.bitrate, pickedAudio?.abr ?? pickedAudio?.tbr].compactMap { $0 }.reduce(0, +)
-                if kbps > 0 { parts.append("\(Int(kbps))\u{00A0}kbps") }
             }
             parts.append(container.label)
         case .audio:
@@ -125,11 +133,11 @@ struct MediaPanel: View {
         [formatSummary, sizeText].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// For the finished row: "858p MP4", "MP3".
+    /// For the finished row: "1080p MP4", "MP3".
     private var shortSummary: String {
         switch mode {
         case .video:
-            return [pickedVideo?.resolutionLabel, container.label].compactMap { $0 }.joined(separator: " ")
+            return [pickedVideo?.qualityName, container.label].compactMap { $0 }.joined(separator: " ")
         case .audio:
             return audioFormat.rawValue.uppercased()
         }
@@ -154,6 +162,16 @@ struct MediaPanel: View {
             break
         }
         return nil
+    }
+
+    /// A merge briefly needs the streams and the finished file side by side.
+    private var spaceNote: String? {
+        guard let size = estimatedSize,
+              let free = try? Store.downloadsFolder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                  .volumeAvailableCapacityForImportantUsage else { return nil }
+        let needed = mode == .video && pickedAudio != nil ? size * 2 : size
+        guard free > 0, needed > Double(free) else { return nil }
+        return "This needs about \(needed.bytesText) while it downloads. You have \(Double(free).bytesText) free."
     }
 
     private var coverArtProblem: String? {
@@ -218,7 +236,10 @@ struct MediaPanel: View {
             }
         }
         .onAppear {
-            manualVideo = FormatPicker.bestVideo(formats, maxHeight: nil, codec: videoCodec)
+            if preferredQuality > 0, let top = FormatPicker.qualities(formats).first, top > preferredQuality {
+                maxQuality = preferredQuality
+            }
+            manualVideo = FormatPicker.bestVideo(formats, maxQuality: maxQuality, codec: videoCodec)
             manualAudio = FormatPicker.bestAudio(formats, codec: audioCodec)
         }
     }
@@ -228,7 +249,7 @@ struct MediaPanel: View {
             summary: formatSummary,
             size: sizeText,
             problem: containerProblem,
-            note: containerNote,
+            note: spaceNote ?? containerNote,
             footnote: info.is_live == true ? "This is a live stream. Live downloads aren't supported yet." : nil,
             title: "Download",
             disabled: info.is_live == true || containerProblem != nil || trimProblem != nil || store.updating,
@@ -238,49 +259,66 @@ struct MediaPanel: View {
     }
 
     private var header: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        return layout {
+        VStack(alignment: .leading, spacing: 0) {
             if let thumb = info.thumbnail, let thumbURL = URL(string: thumb) {
-                AsyncImage(url: thumbURL) { image in
-                    image.resizable().aspectRatio(contentMode: .fill)
-                } placeholder: {
-                    Color.bgField
-                }
-                .frame(width: typeSize.isAccessibilitySize ? nil : 120, height: typeSize.isAccessibilitySize ? nil : 68)
-                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 10, style: .continuous))
-                .overlay(alignment: .bottomTrailing) {
-                    if let d = info.duration {
-                        Text(d.durationText)
-                            .font(.caption2.weight(.semibold)).monospacedDigit()
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(.black.opacity(0.7), in: .capsule)
-                            .foregroundStyle(.white)
-                            .padding(4)
+                Color.bgField
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        AsyncImage(url: thumbURL, transaction: Transaction(animation: .smooth)) { phase in
+                            if let image = phase.image {
+                                image.resizable().aspectRatio(contentMode: .fill)
+                            }
+                        }
                     }
-                }
-                .accessibilityHidden(true)
+                    .clipped()
+                    .overlay(alignment: .bottomTrailing) {
+                        if let d = info.duration {
+                            Text(d.durationText)
+                                .font(.caption.weight(.semibold)).monospacedDigit()
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(.black.opacity(0.75), in: .rect(cornerRadius: 6, style: .continuous))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                        }
+                    }
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(info.title ?? "Untitled")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.headline)
                     .foregroundStyle(Color.textPrimary)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                 Text([info.uploader, info.siteName].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
                     .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .card(padding: 12)
+        .card(padding: 0)
+        .clipShape(.rect(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityValue(info.duration.map {
             "Length " + Duration.seconds($0).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
         } ?? "")
+    }
+
+    // MARK: quality
+
+    private var qualityChoices: [QualityTiles.Choice] {
+        let qualities = FormatPicker.qualities(formats)
+        return qualities.compactMap { quality in
+            guard let v = video(upTo: quality), v.quality == quality else { return nil }
+            let audio = v.hasAudio ? nil : FormatPicker.bestAudio(formats, codec: videoModeAudioCodec)
+            return .init(quality: quality, name: v.qualityName, size: estimate([v, audio])?.bytesText)
+        }
+    }
+
+    private func choose(_ quality: Int) {
+        let isBest = quality == qualityChoices.first?.quality
+        maxQuality = isBest ? nil : quality
+        preferredQuality = isBest ? 0 : quality
     }
 
     private var advancedSummary: String {
@@ -289,20 +327,13 @@ struct MediaPanel: View {
 
     @ViewBuilder
     private var videoOptions: some View {
-        PanelSection("Video") {
+        PanelSection(manual ? "Streams" : "Quality") {
             if manual {
                 streamsButton(
                     manualVideo.map { "\($0.resolutionLabel) \($0.videoCodecLabel) · \($0.ext ?? "")" } ?? "No video",
                     manualAudio.map { "\($0.audioCodecLabel) \(Int($0.abr ?? 0)) kbps · \($0.ext ?? "")" } ?? "No separate audio")
             } else {
-                OptionRow(title: "Quality", icon: "dial.medium", value: maxHeight.map(heightLabel) ?? "Best available") {
-                    Picker("Quality", selection: $maxHeight) {
-                        Text("Best available").tag(Int?.none)
-                        ForEach(FormatPicker.heights(formats), id: \.self) { h in
-                            Text(heightLabel(h)).tag(Int?.some(h))
-                        }
-                    }
-                }
+                QualityTiles(choices: qualityChoices, selected: pickedVideo?.quality, choose: choose)
             }
             ContainerPicker(container: $container)
             DisclosureGroup(isExpanded: $showAdvanced) {
@@ -319,10 +350,10 @@ struct MediaPanel: View {
                     }
                 }
                 Toggle(isOn: $manual.animation(.smooth)) {
-                    RowLabel("Choose exact streams", icon: "slider.horizontal.3")
+                    RowLabel("Choose exact streams", icon: "list.bullet.indent")
                 }
             } label: {
-                RowLabel("Advanced streams & codecs", icon: "gearshape.2")
+                RowLabel("Codecs and streams", icon: "slider.horizontal.3")
             }
             .disclosureGroupStyle(RowDisclosureStyle(summary: advancedSummary))
         }
@@ -523,14 +554,78 @@ struct MediaPanel: View {
         var seen = Set<String>()
         return wanted.filter { auto.contains($0) && seen.insert($0).inserted }
     }
+}
 
-    private func heightLabel(_ h: Int) -> String {
-        switch h {
-        case 4320: return "8K (4320p)"
-        case 2160: return "4K (2160p)"
-        case 1440: return "1440p"
-        default: return "\(h)p"
+/// Every quality on offer with its download size, side by side, so choosing is a
+/// comparison and not a guess. A menu at accessibility text sizes.
+struct QualityTiles: View {
+    struct Choice: Identifiable, Equatable {
+        let quality: Int
+        let name: String
+        let size: String?
+        var id: Int { quality }
+    }
+
+    let choices: [Choice]
+    let selected: Int?
+    let choose: (Int) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            let binding = Binding(get: { selected ?? 0 }, set: choose)
+            OptionRow(title: "Quality", value: choices.first { $0.quality == selected }.map(label) ?? "Best available") {
+                Picker("Quality", selection: binding) {
+                    ForEach(choices) { Text(label($0)).tag($0.quality) }
+                }
+            }
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(choices) { tile($0) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
+            }
+            // Runs to the card's edges, so a cut-off tile shows there are more.
+            .padding(.horizontal, -16)
+            .padding(.vertical, 2)
+            .sensoryFeedback(.selection, trigger: selected)
         }
+    }
+
+    private func label(_ c: Choice) -> String {
+        [c.name, c.size].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func tile(_ choice: Choice) -> some View {
+        let on = choice.quality == selected
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Button { if !on { choose(choice.quality) } } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(choice.name)
+                    .font(.headline)
+                    .foregroundStyle(on ? Color.accentText : Color.textPrimary)
+                Text(choice.size ?? "Size unknown")
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minWidth: 88, alignment: .leading)
+            .background(on ? Color.accentText.opacity(0.1) : Color.bgField, in: shape)
+            .overlay { if on { shape.strokeBorder(Color.accentText, lineWidth: 1.5) } }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .id(choice.quality)
+        .accessibilityLabel(label(choice))
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -711,7 +806,7 @@ struct StreamRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// "858p · AV1" or "Opus · 160 kbps · English"
+    /// "1080p · AV1" or "Opus · 160 kbps · English"
     private var primary: String {
         guard let f = format else { return "" }
         if f.hasVideo { return "\(f.resolutionLabel) · \(f.videoCodecLabel)" }
@@ -729,10 +824,11 @@ struct StreamRow: View {
         return tags
     }
 
-    /// "#399 · mp4 · 1520 kbps · 30 fps"
+    /// "#399 · 1920×804 · mp4 · 1520 kbps · 30 fps"
     private var secondary: String {
         guard let f = format else { return "" }
         var bits = ["#\(f.format_id)", f.ext ?? ""]
+        if let w = f.width, let h = f.height, f.hasVideo { bits.insert("\(w)×\(h)", at: 1) }
         if let br = f.bitrate, f.hasVideo { bits.append("\(Int(br)) kbps") }
         if let fps = f.fps, f.hasVideo { bits.append("\(Int(fps.rounded())) fps") }
         if let ch = f.audio_channels, !f.hasVideo, ch != 2 { bits.append("\(ch) ch") }
@@ -753,8 +849,8 @@ struct ContainerPicker: View {
 
     var body: some View {
         if typeSize >= .xxLarge {
-            OptionRow(title: "Container", icon: "shippingbox", value: container.label) {
-                Picker("Container", selection: $container) {
+            OptionRow(title: "File type", icon: "shippingbox", value: container.label) {
+                Picker("File type", selection: $container) {
                     ForEach(Container.allCases) { Text($0.label).tag($0) }
                 }
             }
@@ -762,12 +858,12 @@ struct ContainerPicker: View {
             // Beside the title when it fits; underneath it when it doesn't, never truncated.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    RowLabel("Container", icon: "shippingbox")
+                    RowLabel("File type", icon: "shippingbox")
                     Spacer(minLength: 8)
                     segmented.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    RowLabel("Container", icon: "shippingbox")
+                    RowLabel("File type", icon: "shippingbox")
                     segmented
                 }
             }
@@ -775,7 +871,7 @@ struct ContainerPicker: View {
     }
 
     private var segmented: some View {
-        Picker("Container", selection: $container) {
+        Picker("File type", selection: $container) {
             ForEach(Container.allCases) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented)

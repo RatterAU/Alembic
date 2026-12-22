@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(ROOT, 'Engine'))
 sys.path.insert(1, os.path.join(ROOT, 'build', 'engine', 'app_packages'))
 from engine import api, bridge, updater  # noqa: E402
 
-FFPROBE = os.path.join(ROOT, 'build', 'deps', 'macos', 'bin', 'ffprobe')
+FFPROBE = os.path.join(os.environ.get('ALEMBIC_FFMPEG_DIR') or os.path.join(ROOT, 'build', 'deps', 'macos', 'bin'), 'ffprobe')
 SHORT = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'          # 19 s
 LONGER = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'         # Big Buck Bunny (CC BY), ~10 min
 CHANNEL = 'https://www.youtube.com/@BlenderStudio/videos'
@@ -129,7 +129,7 @@ def t_opus_from_aac():
 
 def t_trim_progress():
     seen = []
-    final, _ = run_job('trim', LONGER, mode='video', container='mp4', format='bv*[height<=360]+ba/b',
+    final, _ = run_job('trim', LONGER, mode='video', container='mp4', format='bv*[height<=360]+ba[acodec^=mp4a]/b',
                        section={'start': 30, 'end': 60},
                        on_event=lambda e: e['type'] == 'job' and seen.append(e.get('progress')))
     expect_file(final, ext='mp4', has=[('audio', 'aac')])
@@ -161,6 +161,58 @@ def t_remux():
     got = streams(out)
     assert out.endswith('.mp4') and any(k == 'video' for k, *_ in got), got
     assert not call('remux_file', path='/etc/hosts')['ok']
+    # A file that can't be converted leaves nothing behind, in the library or in temp.
+    broken = os.path.join(work, 'docs', 'broken.mkv')
+    with open(broken, 'wb') as f:
+        f.write(b'not a video')
+    assert not call('remux_file', path=broken)['ok']
+    os.remove(broken)
+    assert not [n for n in os.listdir(os.path.join(work, 'docs')) if n.startswith('broken')]
+    assert not [n for n in os.listdir(os.path.join(work, 'tmp')) if n.startswith('convert-')]
+
+
+def t_keep_partials():
+    # After iOS kills the app, partials of downloads it still lists survive; the rest go.
+    tmp = os.path.join(work, 'keep-tmp')
+    for name in ('listed', 'orphan'):
+        os.makedirs(os.path.join(tmp, name))
+        with open(os.path.join(tmp, name, 'v.mp4.part'), 'w') as f:
+            f.write('x')
+    old = api.STATE['temp']
+    api.STATE['temp'] = tmp
+    try:
+        api._sweep_temp({'listed'})
+        assert os.listdir(tmp) == ['listed'] and os.listdir(os.path.join(tmp, 'listed')) == ['v.mp4.part']
+    finally:
+        api.STATE['temp'] = old
+
+
+def t_quality_name():
+    # Streams go by their standard names, whatever the picture's shape.
+    for w, h, note, want in ((1920, 1080, None, 1080), (1080, 1920, None, 1080), (2048, 858, '1080p', 1080),
+                             (1920, 804, None, 1080), (1280, 536, None, 720), (854, 358, None, 480),
+                             (640, 480, None, 480), (3840, 1608, None, 2160), (1920, 800, 'Premium', 1080),
+                             (None, 720, None, 720), (1280, 720, '720p60 HDR', 720)):
+        assert api._quality({'width': w, 'height': h, 'format_note': note}) == want, (w, h, note)
+        with api._ydl(api.build_cli({'id': 'x', 'mode': 'video'}), api._Logger(None)) as ydl:
+            info = {'id': 'x', 'title': 'T', 'ext': 'mp4', 'width': w, 'height': h, 'format_note': note}
+            api.Job('x', {}).match_filter(info)
+            assert ydl.prepare_filename(info).endswith(f' {want}p.mp4')
+    assert api._quality({'vcodec': 'none', 'format_note': '720p'}) is None
+
+
+def t_quality_cap():
+    # Playlists cap quality with yt-dlp's `res` sort, which also uses the shorter side.
+    def pick(sizes):
+        fmts = [{'format_id': f'{w}x{h}', 'url': 'https://example.com/v', 'ext': 'mp4', 'width': w, 'height': h,
+                 'vcodec': 'avc1', 'acodec': 'mp4a'} for w, h in sizes]
+        cli = [*api.build_cli({'id': 'x', 'mode': 'video', 'format': 'bv*+ba/b', 'sort': 'res:1080'}), '--simulate']
+        with api._ydl(cli, api._Logger(None)) as ydl:
+            return ydl.process_ie_result({'id': 'x', 'title': 'T', 'extractor': 't', 'extractor_key': 'T',
+                                          'webpage_url': 'https://example.com', 'formats': fmts}, download=False)['format_id']
+    assert pick([(720, 1280), (1080, 1920), (2160, 3840)]) == '1080x1920'
+    assert pick([(1280, 720), (1920, 1080), (3840, 2160)]) == '1920x1080'
+    assert pick([(2560, 1440), (3840, 2160)]) == '2560x1440'  # nothing that small: the closest
 
 
 def t_bad_url():
@@ -226,7 +278,8 @@ def t_sponsor_cut():
 
 
 TESTS = [t_bad_url, t_probe, t_probe_channel, t_probe_cancel, t_video, t_av1opus, t_audio_m4a,
-         t_mp3, t_opus_from_aac, t_trim_progress, t_sponsor_cut, t_cancel, t_rescue, t_remux, t_updater_guards]
+         t_mp3, t_opus_from_aac, t_trim_progress, t_sponsor_cut, t_cancel, t_rescue, t_remux, t_keep_partials,
+         t_quality_name, t_quality_cap, t_updater_guards]
 
 if __name__ == '__main__':
     assert os.access(FFPROBE, os.X_OK), 'run scripts/build-ffmpeg.sh first'

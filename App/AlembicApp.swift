@@ -25,10 +25,10 @@ struct RootView: View {
             Tab("Download", systemImage: "arrow.down.circle", value: AppTab.download) {
                 DownloadView()
             }
+            .badge(store.jobs.filter(\.isActive).count)
             Tab("Library", systemImage: "square.stack", value: AppTab.library) {
                 LibraryView()
             }
-            .badge(store.jobs.filter(\.isActive).count)
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 SettingsView()
             }

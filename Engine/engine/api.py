@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import uuid
 
 from . import bridge, procs, updater
 
@@ -38,6 +39,7 @@ STATE: dict = {
     'jsc_error': None,
 }
 _jobs: dict[str, 'Job'] = {}
+_converting: set[str] = set()  # temp folders of MP4 copies being made
 _info_cache: dict[str, tuple[float, dict]] = {}
 _INFO_TTL = 20 * 60
 _INFO_MAX = 6
@@ -184,9 +186,10 @@ def init(args: dict) -> dict:
     STATE['temp'] = args['temp']
     for d in (STATE['docs'], STATE['support']):
         os.makedirs(d, exist_ok=True)
-    # Nothing is downloading at launch: partial files from a killed app are leftovers.
-    shutil.rmtree(STATE['temp'], ignore_errors=True)
+    # Partial files are leftovers at launch, except those of downloads the app still
+    # lists: it passes their ids in `keep`, so Retry can pick them up again.
     os.makedirs(STATE['temp'], exist_ok=True)
+    _sweep_temp({str(i) for i in args.get('keep') or []})
 
     updater.configure(STATE['support'], args['bundled_ytdlp'], args.get('cache'))
     updater.activate()
@@ -321,6 +324,24 @@ def _num(v, as_int=False):
     return int(f) if as_int else f
 
 
+_QUALITIES = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+
+
+def _quality(f: dict) -> int | None:
+    """The standard name for a stream's size: 1080 for 1920x1080, but also for a 1920x804
+    widescreen film and a 1080x1920 Short. The site's own label wins when it has one."""
+    if (f.get('vcodec') or '') == 'none':
+        return None
+    if (m := re.match(r'(\d{3,4})p', str(f.get('format_note') or ''))) and int(m.group(1)) in _QUALITIES:
+        return int(m.group(1))
+    w, h = _num(f.get('width')), _num(f.get('height'))
+    if not h:
+        return None
+    # The height a 16:9 picture this wide would have, unless the picture is taller than that.
+    size = max(min(w, h), max(w, h) * 9 / 16) if w else h
+    return min(_QUALITIES, key=lambda q: abs(q - size))
+
+
 def probe(args: dict) -> dict:
     url = _check_url(args.get('url'))
     probe_id = str(args.get('probe_id') or '')
@@ -394,6 +415,7 @@ def _describe(info: dict, url: str) -> dict:
         row = {k: str(f[k]) for k in _TEXT_KEYS if f.get(k) is not None}
         row.update({k: n for k in _INT_KEYS if (n := _num(f.get(k), as_int=True)) is not None})
         row.update({k: n for k in _NUM_KEYS if (n := _num(f.get(k))) is not None})
+        row['quality'] = _quality(f)
         if 'format_id' in row:
             formats.append(row)
     query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
@@ -447,6 +469,7 @@ class Cancelled(Exception):
     pass
 
 
+_HTTP_ERROR_RE = re.compile(r'HTTP error \d{3}[ \w]*')
 _TIME_RE = re.compile(r'\btime=\s*(-?\d+):(\d\d):(\d\d(?:\.\d+)?)')
 
 _PP_NAMES = {
@@ -500,6 +523,7 @@ class Job:
         self._last_progress = 0.0
         self._last_tool_emit = 0.0
         self._ffmpeg_download = False
+        self._http_error: str | None = None  # FFmpeg's own, for clips
 
     # ---- events
     def send(self, **kw):
@@ -570,6 +594,7 @@ class Job:
         # Called before each item downloads: learn how many streams are coming so
         # the progress bar can cover video + audio as one, and the clip length.
         req = info.get('requested_formats')
+        info['alembic_quality'] = next((q for f in [*(req or []), info] if (q := _quality(f))), None)
         if req:
             self._stream_count = len(req)
             self._stream_sizes = [_num(f.get('filesize') or f.get('filesize_approx')) or 0.0 for f in req]
@@ -592,6 +617,8 @@ class Job:
 
     # ---- FFmpeg output (log lines and live stats)
     def tool_line(self, line: str):
+        if refused := _HTTP_ERROR_RE.search(line):
+            self._http_error = refused.group(0)
         m = _TIME_RE.search(line)
         if not m:
             return
@@ -676,12 +703,19 @@ class Job:
             else:
                 keep_temp = True
                 self.status = 'error'
-                self.send(phase='Failed', error=_last_error(logger) or _clean_error(e))
+                self.send(phase='Failed', error=self._failure(e, logger))
         finally:
             if not keep_temp:
                 _cleanup_temp(self.id)
             _jobs.pop(self.id, None)
             _leave_shared()
+
+    def _failure(self, e: BaseException, logger: _Logger) -> str:
+        msg = _last_error(logger) or _clean_error(e)
+        # "ffmpeg exited with code 8" says nothing; FFmpeg's log has the reason.
+        if self._http_error and msg.startswith('ffmpeg exited'):
+            return f'{self._http_error} ({msg})'
+        return msg
 
     def _rescue(self) -> list[str]:
         """After a postprocessing failure, move the finished media out of the temp folder."""
@@ -780,6 +814,21 @@ def _last_error(logger: _Logger) -> str | None:
     return None
 
 
+def _sweep_temp(keep: set[str]) -> None:
+    """Delete everything in the partials folder except the named entries."""
+    for name in os.listdir(STATE['temp']):
+        if name in keep:
+            continue
+        path = os.path.join(STATE['temp'], name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def _cleanup_temp(job_id: str):
     shutil.rmtree(os.path.join(STATE['temp'], job_id), ignore_errors=True)
 
@@ -798,7 +847,7 @@ def build_cli(a: dict) -> list[str]:
         end = _short(sec['end']) if sec.get('end') is not None else 'end'
         clip = f" (clip {_short(sec.get('start') or 0)}-{end})".replace('%', '%%')
     # Quality in the name, so 1080p and 720p of the same video don't replace each other.
-    quality = '%(height& {}p|)s' if mode == 'video' else ''
+    quality = '%(alembic_quality& {}p|)s' if mode == 'video' else ''
     cli += ['--no-playlist', '-o', f'%(title).150B{clip} [%(id)s]{quality}.%(ext)s']
     # The same choice again replaces the old file instead of post-processing it twice.
     cli += ['--force-overwrites']
@@ -909,22 +958,26 @@ def remux_file(args: dict) -> dict:
     if args.get('container', 'mp4') != 'mp4':
         raise RuntimeError('Only MP4 is supported')
     dst = _unique(os.path.splitext(src)[0] + '.mp4')
-    tmp = dst + '.part.mp4'
+    # Built outside the library, so a half-made copy never shows up there.
+    work = f'convert-{uuid.uuid4().hex[:8]}'
+    tmp = os.path.join(STATE['temp'], work, 'out.mp4')
     _enter_shared()
+    _converting.add(work)
     try:
+        os.makedirs(os.path.dirname(tmp), exist_ok=True)
         r = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', src,
                             '-map', '0:v', '-map', '0:a?', '-map', '0:s?', '-c', 'copy', '-c:s', 'mov_text',
                             '-movflags', '+faststart', tmp], capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(tmp):
+            detail = (r.stderr or '').strip().splitlines()[-1:] or ['unknown error']
+            if 'No space left' in detail[0]:
+                raise RuntimeError('There isn\'t enough free space to make the copy')
+            raise RuntimeError(f'MP4 can\'t hold this file\'s streams ({detail[0]})')
+        shutil.move(tmp, dst)
     finally:
+        _cleanup_temp(work)
+        _converting.discard(work)
         _leave_shared()
-    if r.returncode != 0 or not os.path.exists(tmp):
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        detail = (r.stderr or '').strip().splitlines()[-1:] or ['unknown error']
-        raise RuntimeError(f'MP4 can\'t hold this file\'s streams ({detail[0]})')
-    os.replace(tmp, dst)
     return {'path': dst}
 
 
@@ -969,9 +1022,7 @@ def reset_update(_args) -> dict:
 def clear_cache(_args) -> dict:
     shutil.rmtree(os.path.join(STATE['support'], 'cache'), ignore_errors=True)
     _info_cache.clear()
-    for name in os.listdir(STATE['temp']):
-        if name not in _jobs:
-            shutil.rmtree(os.path.join(STATE['temp'], name), ignore_errors=True)
+    _sweep_temp({*_jobs, *_converting})
     updater.clear_cache()
     return {}
 

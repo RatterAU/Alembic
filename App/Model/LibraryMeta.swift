@@ -11,11 +11,14 @@ import UIKit
 @MainActor
 final class LibraryMeta {
     static let shared = LibraryMeta()
+    nonisolated static let positionChanged = Notification.Name("LibraryMeta.positionChanged")
 
     struct Entry: Codable {
         var title: String?
         var duration: Double?
         var thumbnail: String?
+        /// Seconds into the file where playback stopped; nil at the start or the end.
+        var position: Double?
     }
 
     private var entries: [String: Entry] = [:]
@@ -35,6 +38,15 @@ final class LibraryMeta {
             entries[file.lastPathComponent] = Entry(title: job.title, duration: duration, thumbnail: job.thumbnail)
         }
         save()
+    }
+
+    /// Remembers where playback stopped, unless it barely started or was nearly over.
+    func setPosition(_ seconds: Double, of duration: Double, for url: URL) {
+        var entry = entries[url.lastPathComponent] ?? Entry()
+        entry.position = duration > 120 && seconds > 15 && seconds < duration * 0.95 ? seconds : nil
+        entries[url.lastPathComponent] = entry
+        save()
+        NotificationCenter.default.post(name: Self.positionChanged, object: nil)
     }
 
     func forget(_ url: URL) {

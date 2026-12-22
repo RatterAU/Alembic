@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENDOR="$ROOT/vendor"; OUT="$ROOT/build/engine"
 PY_TAG=3.13-b18
 PY_SHA=d06acf2a9c7964a8689566353a0e707402eff822037de5e29ba0e16040f7047d
-YTDLP_VER=${YTDLP_VER:-2026.10.26}
+YTDLP_VER=${YTDLP_VER:-2026.12.12}
 mkdir -p "$VENDOR" "$OUT"
 
 if [ ! -d "$VENDOR/python/Python.xcframework" ]; then

@@ -8,6 +8,19 @@ struct LibraryItem: Identifiable, Hashable, Sendable {
     let size: Int64
     let date: Date
     var id: URL { url }
+
+    init(url: URL, size: Int64, date: Date) {
+        self.url = url
+        self.size = size
+        self.date = date
+    }
+
+    /// A file on disk, or nil if it's gone (deleted in the Files app, say).
+    init?(file: URL) {
+        guard let v = try? file.resourceValues(forKeys: [.fileSizeKey, .creationDateKey]) else { return nil }
+        self.init(url: file, size: Int64(v.fileSize ?? 0), date: v.creationDate ?? .distantPast)
+    }
+
     var ext: String { url.pathExtension.lowercased() }
     var isAudio: Bool { LibraryItem.audioExts.contains(ext) }
     /// "Title [abc123] 1080p.mp4" -> "Title"
@@ -63,6 +76,7 @@ struct LibraryView: View {
     @Environment(Store.self) private var store
     @State private var library = Library()
     @State private var filter = Filter.all
+    @AppStorage("librarySort") private var sort = Sort.newest
     @State private var search = ""
     @State private var playing: LibraryItem?
     @State private var confirmDelete: LibraryItem?
@@ -80,10 +94,26 @@ struct LibraryView: View {
         }
     }
 
+    enum Sort: String, CaseIterable {
+        case newest = "Newest first", name = "Name", largest = "Largest first"
+        var icon: String {
+            switch self {
+            case .newest: "clock"
+            case .name: "textformat"
+            case .largest: "internaldrive"
+            }
+        }
+    }
+
     private var shown: [LibraryItem] {
-        library.items.filter { item in
+        let matching = library.items.filter { item in
             (filter == .all || (filter == .audio) == item.isAudio)
                 && (search.isEmpty || item.title.localizedCaseInsensitiveContains(search))
+        }
+        switch sort {
+        case .newest: return matching // the scan's own order
+        case .name: return matching.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .largest: return matching.sorted { $0.size > $1.size }
         }
     }
 
@@ -139,6 +169,12 @@ struct LibraryView: View {
                     }
                 } else if !library.items.isEmpty, shown.isEmpty, !search.isEmpty {
                     ContentUnavailableView.search(text: search)
+                } else if !library.items.isEmpty, shown.isEmpty, activeJobs.isEmpty {
+                    ContentUnavailableView {
+                        Label(filter == .audio ? "No audio files" : "No videos", systemImage: filter.icon)
+                    } actions: {
+                        Button("Show everything") { filter = .all }
+                    }
                 }
             }
             .searchable(text: $search, prompt: "Search downloads")
@@ -151,6 +187,11 @@ struct LibraryView: View {
                                 Label(f.rawValue, systemImage: f.icon).tag(f)
                             }
                         }
+                        Picker("Sort by", selection: $sort) {
+                            ForEach(Sort.allCases, id: \.self) { s in
+                                Label(s.rawValue, systemImage: s.icon).tag(s)
+                            }
+                        }
                     } label: {
                         // Title and icon both: toolbars otherwise show only the icon.
                         HStack(spacing: 6) {
@@ -160,7 +201,7 @@ struct LibraryView: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 4)
                     }
-                    .accessibilityLabel("Show")
+                    .accessibilityLabel("Show and sort")
                     .accessibilityValue(filter.rawValue)
                 }
             }
@@ -189,7 +230,10 @@ struct LibraryView: View {
         .onChange(of: store.libraryRevision) { _, _ in Task { await library.reload() } }
         .fullScreenCover(item: $playing) { item in
             PlayerScreen(item: item, canConvert: store.engineState == .ready && !converting.contains(item.url)) {
-                await convertToMP4(item)
+                converting.insert(item.url)
+                defer { converting.remove(item.url) }
+                try await store.convertToMP4(item.url)
+                show("Saved an MP4 copy")
             }
         }
         #if DEBUG
@@ -238,20 +282,14 @@ struct LibraryView: View {
     @MainActor private static var debugPlayed = false
     #endif
 
-    @discardableResult
-    private func convertToMP4(_ item: LibraryItem) async -> Bool {
+    private func convertToMP4(_ item: LibraryItem) async {
         converting.insert(item.url)
         defer { converting.remove(item.url) }
-        struct Result: Decodable { let path: String }
         do {
-            let r = try await Engine.shared.call("remux_file", ["path": item.url.path, "container": "mp4"], as: Result.self)
-            LibraryMeta.shared.rename(item.url, to: URL(fileURLWithPath: r.path))
+            try await store.convertToMP4(item.url)
             show("Saved an MP4 copy")
-            await library.reload()
-            return true
         } catch {
             show(error.localizedDescription)
-            return false
         }
     }
 
@@ -270,6 +308,7 @@ struct LibraryRow: View {
     var converting = false
     @State private var image: UIImage?
     @State private var duration: Double?
+    @State private var watched: Double?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -282,7 +321,17 @@ struct LibraryRow: View {
                     Image(systemName: item.isAudio ? "waveform" : "film").foregroundStyle(Color.textSecondary)
                 }
             }
-            .frame(width: 80, height: 48)
+            .frame(width: 88, height: 50)
+            .overlay(alignment: .bottomLeading) {
+                // How far through it you were.
+                if let watched {
+                    Rectangle().fill(Color.black.opacity(0.5))
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(Color.white).frame(width: 88 * watched)
+                        }
+                        .frame(height: 3)
+                }
+            }
             .clipShape(.rect(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
 
@@ -315,13 +364,23 @@ struct LibraryRow: View {
         .padding(.vertical, 2)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Plays the file")
+        .accessibilityHint(watched == nil ? "Plays the file" : "Carries on from where you stopped")
+        .onReceive(NotificationCenter.default.publisher(for: LibraryMeta.positionChanged)) { _ in updateWatched() }
         .task(id: item) {
             let meta = LibraryMeta.shared.entry(for: item.url)
             let info = await LibraryThumbnails.shared.info(for: item, meta: meta)
             image = info.image
             duration = info.duration
+            updateWatched()
         }
+    }
+
+    private func updateWatched() {
+        guard let position = LibraryMeta.shared.entry(for: item.url)?.position, let duration, duration > 0 else {
+            watched = nil
+            return
+        }
+        watched = min(1, position / duration)
     }
 }
 
@@ -329,12 +388,14 @@ struct LibraryRow: View {
 struct PlayerScreen: View {
     let item: LibraryItem
     var canConvert = false
-    /// Makes an MP4 copy; true when it worked.
-    var convert: (() async -> Bool)? = nil
+    /// Makes an MP4 copy, or throws why it can't.
+    var convert: (() async throws -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var converting = false
     @State private var player: AVPlayer?
     @State private var playable = true
+    @State private var artwork: UIImage?
+    @State private var convertError: String?
 
     var body: some View {
         NavigationStack {
@@ -344,10 +405,19 @@ struct PlayerScreen: View {
                     VideoPlayer(player: player) {
                         if item.isAudio {
                             VStack(spacing: 12) {
-                                Image(systemName: "waveform").font(.system(size: 54)).foregroundStyle(.white.opacity(0.8))
+                                if let artwork {
+                                    Image(uiImage: artwork).resizable().aspectRatio(contentMode: .fit)
+                                        .frame(maxWidth: 280, maxHeight: 280)
+                                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                } else {
+                                    Image(systemName: "waveform").font(.system(size: 54)).foregroundStyle(.white.opacity(0.8))
+                                }
                                 Text(item.title).font(.headline).foregroundStyle(.white).multilineTextAlignment(.center)
                             }
                             .padding(32)
+                            // Opaque: the system player draws the file's cover too, behind this.
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.black)
                         }
                     }
                     .ignoresSafeArea(edges: .bottom)
@@ -355,18 +425,22 @@ struct PlayerScreen: View {
                     ContentUnavailableView {
                         Label("Can't play \(item.ext.uppercased()) here", systemImage: "play.slash")
                     } description: {
-                        Text(item.canConvertToMP4
+                        Text(convertError ?? (item.canConvertToMP4
                              ? "Apple's player doesn't open \(item.ext.uppercased()) files. Convert it to MP4 with no quality loss, or open it in VLC or Infuse."
-                             : "This file uses a codec (such as AV1 or Opus) that Apple's player doesn't decode on this device. Open it in VLC or Infuse instead.")
+                             : "This file uses a codec (such as AV1 or Opus) that Apple's player doesn't decode on this device. Open it in VLC or Infuse instead."))
                     } actions: {
                         VStack(spacing: 12) {
                             if item.canConvertToMP4, let convert {
                                 Button {
                                     converting = true
                                     Task {
-                                        let ok = await convert()
-                                        converting = false
-                                        if ok { dismiss() }
+                                        defer { converting = false }
+                                        do {
+                                            try await convert()
+                                            dismiss()
+                                        } catch {
+                                            convertError = error.localizedDescription
+                                        }
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
@@ -409,10 +483,29 @@ struct PlayerScreen: View {
             if playable {
                 try? AVAudioSession.sharedInstance().setCategory(.playback)
                 let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                if let position = LibraryMeta.shared.entry(for: item.url)?.position {
+                    await p.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+                }
+                // Closed while it was loading: don't start playing behind the library.
+                guard !Task.isCancelled else { return }
                 player = p
                 p.play()
+                if item.isAudio {
+                    // The cover inside the file; failing that, the library's thumbnail.
+                    let covers = AVMetadataItem.metadataItems(from: (try? await asset.load(.commonMetadata)) ?? [],
+                                                              filteredByIdentifier: .commonIdentifierArtwork)
+                    if let data = try? await covers.first?.load(.dataValue) { artwork = UIImage(data: data) }
+                    if artwork != nil { return }
+                    artwork = await LibraryThumbnails.shared.info(for: item, meta: LibraryMeta.shared.entry(for: item.url)).image
+                }
             }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            guard let player else { return }
+            player.pause()
+            if let length = player.currentItem?.duration, length.isNumeric {
+                LibraryMeta.shared.setPosition(player.currentTime().seconds, of: length.seconds, for: item.url)
+            }
+        }
     }
 }

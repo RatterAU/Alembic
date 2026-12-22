@@ -4,6 +4,7 @@ import SwiftUI
 struct DownloadsSection: View {
     @Environment(Store.self) private var store
     @State private var detail: Job?
+    @State private var playing: LibraryItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -13,7 +14,12 @@ struct DownloadsSection: View {
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if store.jobs.contains(where: { !$0.isActive }) {
+                if store.jobs.contains(where: { $0.status == .interrupted }) {
+                    Button("Resume all") { withAnimation { store.resumeInterrupted() } }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.accentText)
+                        .frame(minHeight: 44)
+                } else if store.jobs.contains(where: { !$0.isActive }) {
                     Button("Clear finished") { withAnimation { store.clearFinished() } }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Color.accentText)
@@ -23,13 +29,37 @@ struct DownloadsSection: View {
             .padding(.horizontal, 16)
             VStack(spacing: 0) {
                 ForEach(store.jobs) { job in
-                    JobRow(job: job) { detail = job }
-                    if job.id != store.jobs.last?.id { Hairline(leading: 96) }
+                    JobRow(job: job) { open(job) }
+                        .contextMenu { menu(for: job) }
+                    if job.id != store.jobs.last?.id { Hairline(leading: 112) }
                 }
             }
             .card(padding: 0)
         }
         .sheet(item: $detail) { JobDetail(job: $0) }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(item: item, canConvert: store.engineState == .ready) {
+                try await store.convertToMP4(item.url)
+            }
+        }
+    }
+
+    /// A finished download plays; anything else shows its details.
+    private func open(_ job: Job) {
+        if job.status == .finished, job.warning == nil, let item = job.files.first.flatMap(LibraryItem.init(file:)) {
+            playing = item
+        } else {
+            detail = job
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for job: Job) -> some View {
+        Button { detail = job } label: { Label("Details and log", systemImage: "info.circle") }
+        Button { UIPasteboard.general.string = job.url } label: { Label("Copy link", systemImage: "link") }
+        if !job.isActive {
+            Button { withAnimation { store.remove(job) } } label: { Label("Remove from this list", systemImage: "xmark") }
+        }
     }
 }
 
@@ -43,16 +73,16 @@ struct JobRow: View {
             if let onOpen {
                 Button(action: onOpen) { summary }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Shows details and the yt-dlp log")
+                    .accessibilityHint(job.status == .finished && job.warning == nil ? "Plays the file" : "Shows details and the yt-dlp log")
             } else {
                 summary
             }
 
             Group {
                 switch job.status {
-                case .error, .cancelled:
+                case .error, .cancelled, .interrupted:
                     Button { store.retry(job) } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("Try again")
+                        .accessibilityLabel(job.status == .interrupted ? "Resume" : "Try again")
                 case .finished:
                     if let file = job.files.first {
                         ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
@@ -66,7 +96,8 @@ struct JobRow: View {
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
-            .tint(.accentText)
+            // Cancel and Share are there when needed; only starting again is worth the accent.
+            .tint(job.isResumable ? .accentText : .textSecondary)
             .frame(minWidth: 44, minHeight: 44)
         }
         .padding(.leading, 12)
@@ -77,14 +108,14 @@ struct JobRow: View {
     private var summary: some View {
         HStack(spacing: 12) {
             Thumbnail(url: job.thumbnail, isAudio: job.isAudio)
-                .frame(width: 72, height: 40)
+                .frame(width: 88, height: 50)
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(job.isRunning ? 1 : 2)
                 status
             }
             Spacer(minLength: 0)
@@ -125,6 +156,10 @@ struct JobRow: View {
             }
             .font(.caption)
             .lineLimit(2)
+        case .interrupted:
+            Text(job.progress > 0.01 ? "Stopped at \(Int(job.progress * 100))%"
+                                     : "Not started yet")
+                .font(.caption).foregroundStyle(Color.textSecondary).monospacedDigit().lineLimit(2)
         case .cancelled:
             Text("Cancelled").font(.caption).foregroundStyle(Color.textSecondary)
         case .queued:
@@ -259,7 +294,7 @@ func friendlyError(_ raw: String?) -> String {
     let text = raw.lowercased()
     func has(_ needles: String...) -> Bool { needles.contains { text.contains($0) } }
     if has("http error 403", "403: forbidden") {
-        return "The site refused the download. Try again: its links expire after a while."
+        return "The site refused the download. Try again, or check for a yt-dlp update in Settings."
     }
     if has("http error 404", "404: not found") { return "The site couldn't find this video. It may have been removed." }
     if has("http error 429", "too many requests") { return "The site is limiting downloads. Wait a few minutes, then try again." }

@@ -64,6 +64,8 @@ struct MediaFormat: Decodable, Identifiable, Hashable {
     let acodec: String?
     let width: Int?
     let height: Int?
+    /// The standard name of its size, from the engine: 1080 for 1920x804 and 1080x1920 too.
+    let quality: Int?
     let fps: Double?
     let tbr: Double?
     let vbr: Double?
@@ -119,11 +121,24 @@ struct MediaFormat: Decodable, Identifiable, Hashable {
         }
     }
 
+    private var fpsSuffix: String { (fps ?? 0) > 30 ? "\(Int((fps ?? 0).rounded()))" : "" }
+
     var resolutionLabel: String {
-        guard let height else { return "?" }
-        let fpsPart = (fps ?? 0) > 30 ? "\(Int((fps ?? 0).rounded()))" : ""
-        return "\(height)p\(fpsPart)"
+        guard let quality else { return "?" }
+        return "\(quality)p\(fpsSuffix)"
     }
+
+    /// "4K", "1080p60": the name people know it by, for the quality tiles.
+    var qualityName: String {
+        switch quality {
+        case 4320: return "8K" + (fpsSuffix.isEmpty ? "" : " \(fpsSuffix)")
+        case 2160: return "4K" + (fpsSuffix.isEmpty ? "" : " \(fpsSuffix)")
+        default: return resolutionLabel
+        }
+    }
+
+    /// Orders by quality, then by actual pixels: a film's 2048x858 beats its 1920x804, both 1080p.
+    var size2D: Int { (quality ?? 0) * 100_000_000 + (width ?? 0) * (height ?? 0) }
 
     var bitrate: Double? { tbr ?? vbr ?? abr }
 }
@@ -229,7 +244,7 @@ enum DownloadMode: String, CaseIterable, Identifiable {
 enum FormatPicker {
     static func videoStreams(_ formats: [MediaFormat]) -> [MediaFormat] {
         formats.filter { $0.hasVideo }
-            .sorted { ($0.height ?? 0, $0.fps ?? 0, $0.bitrate ?? 0) > ($1.height ?? 0, $1.fps ?? 0, $1.bitrate ?? 0) }
+            .sorted { ($0.size2D, $0.fps ?? 0, $0.bitrate ?? 0) > ($1.size2D, $1.fps ?? 0, $1.bitrate ?? 0) }
     }
 
     static func audioStreams(_ formats: [MediaFormat]) -> [MediaFormat] {
@@ -237,14 +252,15 @@ enum FormatPicker {
             .sorted { ($0.abr ?? $0.tbr ?? 0) > ($1.abr ?? $1.tbr ?? 0) }
     }
 
-    static func heights(_ formats: [MediaFormat]) -> [Int] {
-        Array(Set(formats.filter { $0.hasVideo }.compactMap(\.height))).sorted(by: >)
+    /// The qualities on offer (see `quality`), best first.
+    static func qualities(_ formats: [MediaFormat]) -> [Int] {
+        Array(Set(formats.filter { $0.hasVideo }.compactMap(\.quality))).sorted(by: >)
     }
 
-    static func bestVideo(_ formats: [MediaFormat], maxHeight: Int?, codec: VideoCodec) -> MediaFormat? {
+    static func bestVideo(_ formats: [MediaFormat], maxQuality: Int?, codec: VideoCodec) -> MediaFormat? {
         var pool = formats.filter { $0.hasVideo && !$0.hasAudio }
         if pool.isEmpty { pool = formats.filter { $0.hasVideo } }
-        if let maxHeight { pool = pool.filter { ($0.height ?? 0) <= maxHeight } }
+        if let maxQuality { pool = pool.filter { ($0.quality ?? 0) <= maxQuality } }
         if codec != .auto {
             let matching = pool.filter { $0.videoFamily == codec }
             if !matching.isEmpty { pool = matching }
@@ -253,8 +269,8 @@ enum FormatPicker {
             switch f.videoFamily { case .av1: 4; case .vp9: 3; case .hevc: 2; case .h264: 1; case .auto: 0 }
         }
         return pool.max { a, b in
-            let ka = (a.height ?? 0, Int((a.fps ?? 0).rounded()), a.isHDR ? 0 : 1, rank(a), a.isHLS ? 0 : 1, a.bitrate ?? 0)
-            let kb = (b.height ?? 0, Int((b.fps ?? 0).rounded()), b.isHDR ? 0 : 1, rank(b), b.isHLS ? 0 : 1, b.bitrate ?? 0)
+            let ka = (a.size2D, Int((a.fps ?? 0).rounded()), a.isHDR ? 0 : 1, rank(a), a.isHLS ? 0 : 1, a.bitrate ?? 0)
+            let kb = (b.size2D, Int((b.fps ?? 0).rounded()), b.isHDR ? 0 : 1, rank(b), b.isHLS ? 0 : 1, b.bitrate ?? 0)
             return ka < kb
         }
     }

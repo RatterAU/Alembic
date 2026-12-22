@@ -112,93 +112,67 @@ struct DownloadView: View {
         return false
     }
 
+    /// One field that carries the page's next step: Paste while it's empty, Look up
+    /// once there's a link, and nothing once Download (in the bar below) takes over.
     private var linkCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "link")
-                        .foregroundStyle(Color.textSecondary)
-                        .accessibilityHidden(true)
-                    TextField("Paste a link", text: $link)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.go)
-                        .focused($fieldFocused)
-                        .onSubmit { probe() }
-                    if !link.isEmpty {
-                        Button {
-                            cancelProbe()
-                            link = ""
-                            state = .idle
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(Color.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityLabel("Clear link")
+        VStack(alignment: .leading, spacing: 12) {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            HStack(spacing: 10) {
+                Image(systemName: "link")
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(true)
+                TextField("Paste a link", text: $link)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.go)
+                    .focused($fieldFocused)
+                    .onSubmit { probe() }
+                if !link.isEmpty {
+                    Button {
+                        cancelProbe()
+                        link = ""
+                        withAnimation(.smooth) { state = .idle }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
                     }
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, link.isEmpty ? 14 : 0)
-                .frame(minHeight: 48)
-                .background(Color.bgField, in: .rect(cornerRadius: 12, style: .continuous))
-
-                // One prominent action at a time: Paste while the field is empty,
-                // Look up once there's a link. PasteButton never shows the paste prompt.
-                // Stacked and full width at accessibility sizes, so no label breaks mid-word.
-                let actions = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                    : AnyLayout(HStackLayout(spacing: 12))
-                actions {
-                    if hasLink {
-                        if typeSize.isAccessibilitySize {
-                            PasteButton(payloadType: String.self, onPaste: paste)
-                                .labelStyle(.titleAndIcon)
-                                .buttonBorderShape(.capsule)
-                                .controlSize(.large)
-                                .tint(Color(.systemGray))
-                        } else {
-                            PasteButton(payloadType: String.self, onPaste: paste)
-                                .labelStyle(.iconOnly)
-                                .buttonBorderShape(.circle)
-                                .tint(Color(.systemGray))
-                        }
-                        if showsLoadedLink {
-                            // Already looked up: Download (in the bar below) is the one prominent action.
-                            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                            lookUpAgain
-                        } else {
-                            Button { probe() } label: {
-                                Label("Look up", systemImage: "arrow.right")
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.glassProminent)
-                            .controlSize(.large)
-                            .tint(.accentFill)
-                            .disabled(store.updating)
-                        }
-                    } else {
-                        PasteButton(payloadType: String.self, onPaste: paste)
-                            .labelStyle(.titleAndIcon)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.large)
-                            .tint(.accentFill)
-                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear link")
+                } else if !typeSize.isAccessibilitySize {
+                    pasteButton
                 }
             }
-            .card()
+            .padding(.leading, 16)
+            .padding(.trailing, link.isEmpty && typeSize.isAccessibilitySize ? 16 : 8)
+            .frame(minHeight: 58)
+            .background(Color.bgSurface, in: shape)
+            .overlay(shape.strokeBorder(fieldFocused ? Color.accentText : Color.hairline,
+                                        lineWidth: fieldFocused ? 1.5 : 1 / displayScale))
+
+            if link.isEmpty, typeSize.isAccessibilitySize { pasteButton }
+            if hasLink, needsLookUp {
+                Button { probe() } label: {
+                    Label("Look up", systemImage: "arrow.right")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .tint(.accentFill)
+                .disabled(store.updating)
+            }
 
             Group {
                 if store.updating {
                     Label("Updating yt-dlp…", systemImage: "arrow.triangle.2.circlepath")
                 } else if clipboardHasLink, link.isEmpty {
-                    Label("You've copied a link. Tap Paste to use it.", systemImage: "doc.on.clipboard")
+                    Text("You've copied a link. Tap Paste to use it.")
                 } else if case .idle = state, store.jobs.isEmpty, store.engineState == .ready {
                     Text("Works with YouTube, X, Instagram, Reddit, TikTok and most other sites. Downloads are saved to the Files app.")
                 }
@@ -210,23 +184,19 @@ struct DownloadView: View {
         }
     }
 
-    /// A quiet capsule, drawn the same way in Light and Dark.
-    private var lookUpAgain: some View {
-        Button { probe() } label: {
-            Label("Look up again", systemImage: "arrow.clockwise")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.accentText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 14)
-                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
-                .background(Color.bgField, in: .capsule)
-                .overlay(Capsule().strokeBorder(Color.hairline, lineWidth: 1 / displayScale))
-                .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .disabled(store.updating)
-        .opacity(store.updating ? 0.5 : 1)
+    /// The system's own button: it reads the clipboard without the paste prompt.
+    private var pasteButton: some View {
+        PasteButton(payloadType: String.self, onPaste: paste)
+            .labelStyle(.titleAndIcon)
+            .buttonBorderShape(.capsule)
+            .controlSize(typeSize.isAccessibilitySize ? .large : .regular)
+            .tint(.accentFill)
+    }
+
+    /// There's a link that isn't being read and isn't the one on show.
+    private var needsLookUp: Bool {
+        if case .loading = state { return false }
+        return !showsLoadedLink
     }
 
     private func paste(_ strings: [String]) {

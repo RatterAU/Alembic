@@ -25,7 +25,7 @@ struct UpdateCheck: Decodable, Equatable {
 
 @Observable
 final class Job: Identifiable {
-    enum Status: String { case queued, starting, downloading, processing, finished, error, cancelled }
+    enum Status: String { case queued, starting, downloading, processing, finished, error, cancelled, interrupted }
 
     let id: String
     let url: String
@@ -72,6 +72,8 @@ final class Job: Identifiable {
         return Int64(size)
     }
 
+    /// Its partial files are kept, so Retry carries on from them.
+    var isResumable: Bool { status == .error || status == .interrupted }
     var isActive: Bool { [.queued, .starting, .downloading, .processing].contains(status) }
     var isRunning: Bool { [.starting, .downloading, .processing].contains(status) }
 }
@@ -120,8 +122,58 @@ final class Store {
     init() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateBackgroundTask(renew: true) }
+            MainActor.assumeIsolated {
+                self?.updateBackgroundTask(renew: true)
+                self?.saveQueue()
+            }
         }
+    }
+
+    // MARK: the queue on disk
+
+    /// Unfinished downloads, written down so a quit or a crash doesn't lose them.
+    private static var queueFile: URL { supportFolder.appendingPathComponent("queue.json") }
+    private var queueRestored = false
+
+    private func saveQueue() {
+        guard queueRestored else { return }
+        let rows: [[String: Any]] = jobs.filter { $0.isActive || $0.isResumable }.map { job in
+            var row: [String: Any] = ["id": job.id, "url": job.url, "title": job.title, "summary": job.summary,
+                                      "options": job.options, "progress": job.progress]
+            row["thumbnail"] = job.thumbnail
+            row["short"] = job.shortSummary
+            row["error"] = job.error
+            return row
+        }
+        try? FileManager.default.createDirectory(at: Self.supportFolder, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            try? data.write(to: Self.queueFile, options: .atomic)
+        }
+    }
+
+    /// Brings back what was unfinished last time. Nothing restarts by itself: the
+    /// phone may be on mobile data now.
+    private func restoreQueue() {
+        guard !queueRestored else { return }
+        queueRestored = true
+        guard let data = try? Data(contentsOf: Self.queueFile),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+        let restored = rows.compactMap { row -> Job? in
+            guard let id = row["id"] as? String, let url = row["url"] as? String, let title = row["title"] as? String,
+                  let summary = row["summary"] as? String, let options = row["options"] as? [String: Any] else { return nil }
+            let job = Job(id: id, url: url, title: title, thumbnail: row["thumbnail"] as? String, summary: summary,
+                          shortSummary: row["short"] as? String, options: options)
+            job.progress = row["progress"] as? Double ?? 0
+            job.error = row["error"] as? String
+            job.status = job.error == nil ? .interrupted : .error
+            return job
+        }
+        jobs.append(contentsOf: restored)
+    }
+
+    func resumeInterrupted() {
+        // Oldest first, as they were queued.
+        for job in jobs.reversed() where job.status == .interrupted { retry(job) }
     }
 
     // MARK: startup
@@ -130,6 +182,7 @@ final class Store {
         guard engineState != .ready else { return }
         engineState = .starting
         Engine.shared.onEvent = { [weak self] event in self?.handle(event) }
+        restoreQueue()
         do {
             if !pythonStarted {
                 try await Engine.shared.start()
@@ -140,6 +193,7 @@ final class Store {
                 "support": Self.supportFolder.path,
                 "temp": Self.cachesFolder.appendingPathComponent("partial").path,
                 "cache": Self.cachesFolder.path,
+                "keep": jobs.filter(\.isResumable).map(\.id),
                 "bundled_ytdlp": Bundle.main.bundleURL.appendingPathComponent("yt-dlp.zip").path,
             ], as: Versions.self)
             versions = v
@@ -147,6 +201,7 @@ final class Store {
             engineState = .ready
             #if DEBUG
             runDebugLaunchHooks()
+            if ProcessInfo.processInfo.arguments.contains("-AlembicResumeAll") { resumeInterrupted() }
             #endif
             Task { await autoUpdateIfDue() }
         } catch {
@@ -233,12 +288,14 @@ final class Store {
 
     func remove(_ job: Job) {
         jobs.removeAll { $0 === job }
-        if job.status == .error { discardPartial(job) }
+        if job.isResumable { discardPartial(job) }
+        saveQueue()
     }
 
     func clearFinished() {
-        for job in jobs where job.status == .error { discardPartial(job) }
+        for job in jobs where job.isResumable { discardPartial(job) }
         jobs.removeAll { !$0.isActive }
+        saveQueue()
     }
 
     private func discardPartial(_ job: Job) {
@@ -271,7 +328,7 @@ final class Store {
                         job.engineStarted = true
                         // Cancel tapped while the start call was on its way.
                         if job.cancelRequested {
-                            try? await Engine.shared.call("cancel", ["id": job.id])
+                            _ = try? await Engine.shared.call("cancel", ["id": job.id])
                         }
                     } catch {
                         job.status = .error
@@ -282,6 +339,7 @@ final class Store {
             }
         }
         updateBackgroundTask(renew: false)
+        saveQueue()
     }
 
     private func handle(_ event: [String: Any]) {
@@ -295,7 +353,12 @@ final class Store {
         }
         let wasActive = job.isActive
         if let s = event["status"] as? String, let status = Job.Status(rawValue: s) { job.status = status }
-        if let p = event["progress"] as? Double { job.progress = p }
+        if let p = event["progress"] as? Double {
+            // Kept on disk every 5%, for "Stopped at 40%" after a restart.
+            let step = Int(p * 20) != Int(job.progress * 20)
+            job.progress = p
+            if step { saveQueue() }
+        }
         if event.keys.contains("step_progress") { job.stepProgress = event["step_progress"] as? Double }
         if let phase = event["phase"] as? String, !(job.cancelRequested && job.isActive) { job.phase = phase }
         if let t = event["title"] as? String, !t.isEmpty { job.title = t }
@@ -314,6 +377,14 @@ final class Store {
             notifyIfInBackground(job)
             pump()
         }
+    }
+
+    /// Makes an MP4 copy of an MKV or WebM in the library, without re-encoding.
+    func convertToMP4(_ file: URL) async throws {
+        struct Result: Decodable { let path: String }
+        let r = try await Engine.shared.call("remux_file", ["path": file.path, "container": "mp4"], as: Result.self)
+        LibraryMeta.shared.rename(file, to: URL(fileURLWithPath: r.path))
+        libraryRevision += 1
     }
 
     // MARK: background
@@ -383,9 +454,11 @@ final class Store {
 
     private func autoUpdateIfDue() async {
         guard autoUpdate, Date().timeIntervalSince1970 - lastUpdateCheck > 12 * 3600 else { return }
+        // A check that failed (no signal, say) doesn't count: the next launch tries again.
+        guard let check = try? await Engine.shared.call("check_update", ["channel": channel], as: UpdateCheck.self)
+        else { return }
         lastUpdateCheck = Date().timeIntervalSince1970
-        guard let check = try? await Engine.shared.call("check_update", ["channel": channel], as: UpdateCheck.self),
-              check.available else { return }
+        guard check.available else { return }
         // Wait until nothing is downloading, then update quietly.
         for _ in 0..<120 where jobs.contains(where: \.isActive) {
             try? await Task.sleep(for: .seconds(30))

@@ -13,7 +13,7 @@ struct PlaylistPanel: View {
     @AppStorage("audioFormat") private var audioFormat: AudioFormat = .m4a
     @AppStorage("embedThumbnail") private var embedThumbnail = true
     @AppStorage("embedMetadata") private var embedMetadata = true
-    @State private var maxHeight = 1080
+    @AppStorage("playlistQuality") private var maxQuality = 1080
     @State private var selected: Set<Int> = []
 
     private var entries: [PlaylistEntry] { info.entries ?? [] }
@@ -32,8 +32,8 @@ struct PlaylistPanel: View {
 
             if mode == .video {
                 PanelSection("Video") {
-                    OptionRow(title: "Quality", icon: "dial.medium", value: "Up to \(maxHeight)p") {
-                        Picker("Quality", selection: $maxHeight) {
+                    OptionRow(title: "Quality", icon: "dial.medium", value: "Up to \(maxQuality)p") {
+                        Picker("Quality", selection: $maxQuality) {
                             ForEach([4320, 2160, 1440, 1080, 720, 480, 360], id: \.self) { Text("Up to \($0)p").tag($0) }
                         }
                     }
@@ -97,7 +97,7 @@ struct PlaylistPanel: View {
     }
 
     private var summary: String {
-        mode == .video ? "Up to \(maxHeight)p · \(videoCodec.short) · \(container.label)" : audioFormat.label
+        mode == .video ? "Up to \(maxQuality)p · \(videoCodec.short) · \(container.label)" : audioFormat.label
     }
 
     private var header: some View {
@@ -157,7 +157,8 @@ struct PlaylistPanel: View {
         // With "Auto", prefer codecs the chosen container can hold.
         let video = videoCodec != .auto ? videoCodec : container == .mov ? .h264 : container == .webm ? .vp9 : .auto
         let audio = audioCodec != .auto ? audioCodec : container == .mov ? .aac : container == .webm ? .opus : .auto
-        let sort = [video.sortKey, audio.sortKey].compactMap { $0 }.joined(separator: ",")
+        // yt-dlp's `res` is the shorter side, so vertical videos are capped the same way.
+        let sort = [video.sortKey, "res:\(maxQuality)", audio.sortKey].compactMap { $0 }.joined(separator: ",")
         for entry in entries where selected.contains(entry.index) {
             guard let url = entry.url else { continue }
             var options: [String: Any] = [
@@ -168,11 +169,11 @@ struct PlaylistPanel: View {
             let summary: String
             let short: String
             if mode == .video {
-                options["format"] = "bv*[height<=\(maxHeight)]+ba/b[height<=\(maxHeight)]/bv*+ba/b"
+                options["format"] = "bv*+ba/b"
                 options["container"] = container.rawValue
-                if !sort.isEmpty { options["sort"] = sort }
-                summary = "Up to \(maxHeight)p · \(videoCodec.short) · \(container.label)"
-                short = "Up to \(maxHeight)p \(container.label)"
+                options["sort"] = sort
+                summary = "Up to \(maxQuality)p · \(videoCodec.short) · \(container.label)"
+                short = "Up to \(maxQuality)p \(container.label)"
             } else {
                 options["format"] = "ba/b"
                 options["audio_format"] = audioFormat.rawValue
