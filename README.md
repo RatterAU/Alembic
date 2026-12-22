@@ -99,7 +99,8 @@ scripts/build-ffmpeg.sh     # about 15 minutes, once
 scripts/fetch-engine.sh     # Python and yt-dlp, verified
 xcodegen generate
 xcodebuild -scheme Alembic -configuration Release -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO build
+  CODE_SIGNING_ALLOWED=NO -derivedDataPath build/dd build
+scripts/package-ipa.sh build/dd/Build/Products/Release-iphoneos/Alembic.app
 ```
 
 The engine also runs on the Mac, which is how it's tested. This downloads real videos and checks the results:
