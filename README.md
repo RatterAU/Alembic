@@ -35,7 +35,7 @@ To install it by hand in LiveContainer, tap **+**, then **Install from URL**, an
 https://github.com/RatterAU/Alembic/releases/latest/download/Alembic.ipa
 ```
 
-If you've never sideloaded anything, [Contrail's install guide](https://github.com/RatterAU/Contrail#option-a-livecontainer--sidestore) goes through it from the start. The steps are the same.
+If you've never sideloaded anything, the [step-by-step guide](docs/INSTALL.md) goes through it from the start.
 
 ## What you can do with it
 
