@@ -6,6 +6,13 @@ yt-dlp for iPhone. Paste a link, pick a quality, keep the file.
 
 <br clear="left">
 
+<picture>
+  <source srcset="https://github.com/RatterAU/Alembic/raw/main/docs/promo/alembic-film-2.avif" type="image/avif">
+  <img src="docs/promo/alembic-film-2.jpg" width="100%" alt="A 45-second film of Alembic: one video at every quality from 144p to 4K, then pasting a link, choosing a file type and codec, saving only part of it, cutting out sponsors, running five downloads at once, watching, taking only the sound, and the library.">
+</picture>
+
+<p align="right"><sub><a href="docs/promo/alembic-film-2.mp4">Watch with sound</a></sub></p>
+
 <p>
 <img src="docs/screenshots/media-1.2.png" width="32%" alt="The film Spring looked up in Alembic. Under the thumbnail, a row of qualities with their sizes: 1080p 81.5 MB, 720p 41.7 MB, 480p 19.2 MB. A Download button at the bottom.">
 <img src="docs/screenshots/downloads-1.2.png" width="32%" alt="Three films downloading at once, each with a progress bar, speed and time left. A fourth has finished.">
@@ -59,15 +66,6 @@ Cover art, chapters and subtitles go inside the file. If you care which codec yo
 - **Play every format itself.** Apple's player won't open MKV or WebM. Convert them, or use VLC or Infuse.
 
 When a site stops working, it has usually changed something and yt-dlp needs an update. Alembic checks for one by itself; you can also look in Settings.
-
-## The film
-
-<picture>
-  <source srcset="https://github.com/RatterAU/Alembic/raw/main/docs/promo/alembic-film.avif" type="image/avif">
-  <img src="docs/promo/alembic-film.jpg" width="100%" alt="A 40-second film of Alembic: pasting a link, choosing a quality and a format, taking only the audio, cutting a clip, removing sponsors, and saving to Photos.">
-</picture>
-
-<sub>Recorded in version 1.0, so it looks a little different now. <a href="docs/promo/alembic-film.mp4">Watch it with sound</a>.</sub>
 
 ## How it works
 
